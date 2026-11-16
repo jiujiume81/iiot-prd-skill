@@ -13,9 +13,9 @@
 
 退出码：0 = 放行，1 = 拦截（有 ERROR），2 = 用法错误。
 
---stage 的分工（24 + 16 + 6 = 46）：
+--stage 的分工（24 + 18 + 6 = 48；原 mfg 46 条 + A-35 + A-36）：
   stage 1 = A-00 / A-01~06 / A-10~14 / A-20~26 / A-24b / A-25b~e        （24 条）
-  stage 2 = A-30~34 / A-40~44 / A-50 / A-50b / A-51~54                 （16 条）
+  stage 2 = A-30~34 / A-35 / A-36 / A-40~44 / A-50~54                （18 条）
   跨阶段  = A-60 / A-60b / A-61 / A-62 / A-63 / A-64                   （6 条，两段都跑）
   A-1x 是小节族（按文件查必需二级标题），不计入 46，但同样按 stage 过滤。
 
@@ -43,9 +43,11 @@ TEMPLATES = os.path.join(SUITE, "assets", "templates")
 CROSS_STAGE = {"A-60", "A-60b", "A-61", "A-62", "A-63", "A-64"}
 
 # A-63 越界词表：stage 1 不许碰原型层；stage 2 已落到契约，proto.json / capabilities 是合法产物
+# 语义：02 可以提「页面骨架」，不许提「页面怎么画」。表里只放键名，不放业务词
+# （放「抽屉/弹框」这类中文会把正常讨论全误杀）。
 OUT_OF_SCOPE = {
     1: ["componentTree", "pages[]", "capabilities[]", "proto.json"],
-    2: ["componentTree", "pages[]"],
+    2: ["componentTree", "interactions", "ui.kind", "pages[].prd"],
 }
 
 
@@ -398,8 +400,9 @@ def derive(state, d):
             proto = found[0]
             state["protoFile"] = proto
     stages["3"]["artifacts"] = {proto: artifact_hash(os.path.join(d, proto))} if proto else {}
+    # 只导三件。P1 不进来：它已经在 M3 的优先级列里，再复制一份进 export 就是两份事实，
+    # M3 改一处、export 忘一处必漂（A-35 直接从 M3 的 P1 行找下落）。
     stages["1"]["export"] = {"p0": _scene_ids_by_priority(d, "P0"),
-                             "p1": _scene_ids_by_priority(d, "P1"),
                              "roles": _roles(d),
                              "openQuestions": [q.get("id") for q in (state.get("openQuestions") or [])]}
     if proto:
@@ -1338,13 +1341,14 @@ def check(d, stage=0):
             check_m5(os.path.join(d, "M5-exceptions.md"))
         if os.path.isfile(os.path.join(d, "M6-review.md")):
             check_m6(os.path.join(d, "M6-review.md"), gate)
+        check_p1_disposition(d)
 
     if stage in (0, 1):
         check_gate_vs_m3(d, gate)
         check_decision_counts(gate)
     check_common(d, gate, existing, stage)
 
-    # A-66（移植自 check_gate 的 G-10）：proto 的写入时间早于出口确认 = 事后补签。
+    # A-36（移植自 check_gate 的 G-10）：proto 的写入时间早于出口确认 = 事后补签。
     # 这条挡不住「改了内容」（那是 hash 的活），专挡「先画完原型再回头补分析文档」。
     if stage in (0, 2):
         check_handoff_time(d, gate)
@@ -1357,6 +1361,11 @@ def check(d, stage=0):
 
 
 def check_handoff_time(d, gate):
+    """A-36（移植自 check_gate 的 G-10）：产物先写完、确认时间后补 = 事后补签。
+
+    与 A-25 第④重（hash）方向相反，谁也替代不了谁：
+      hash 挡「签了之后改内容」；A-36 挡「先写完再补签」。
+    """
     proto = gate.get("protoFile") or ""
     if not proto:
         found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
@@ -1364,16 +1373,60 @@ def check_handoff_time(d, gate):
     ppath = os.path.join(d, proto) if proto else ""
     if not (proto and os.path.isfile(ppath)):
         return
-    c = gate_confirm(gate, "M6")
+    # 新版没有 A3（切片与契约确认就是 02 自己的出口），对标点是 A2 评审签署 → 落到 M6 确认。
+    # 兼容旧格式里叫 A2 的写法。
+    c = gate_confirm(gate, "M6") or gate_confirm(gate, "A2")
     at = parse_time(c.get("at"))
+    pm = mtime_aware(ppath)
     if not at:
         if not c.get("confirmed"):
-            add(W, "A-66", "M6 未确认：无法判断 %s 是不是在确认之后落的契约（不拦，但交付里要说）" % proto)
+            add(W, "A-36", "%s 的签署点未确认：无法判断契约是不是在确认之后落的（不拦，但交付里要说）" % proto)
+    elif pm < at:
+        add(E, "A-36", "%s 的写入时间早于签署时间 %s：属事后补签（契约先写完，再把确认补到它后面）"
+            % (proto, c.get("at")))
+    m6 = os.path.join(d, "M6-review.md")
+    if os.path.isfile(m6) and pm < mtime_aware(m6):
+        add(E, "A-36", "%s 的写入时间早于 M6-review.md：契约先写、评审后补" % proto)
+
+
+def check_p1_disposition(d):
+    """A-35：每个 P1 场景必须有下落。
+
+    两条合法去向：进 M4 流程；或进 M6 的「后置批次」节（要写理由与兜底）。
+    找不到才红。P1 清单只从 M3 的优先级列取，不从 export 复制（两份事实必漂）。
+    """
+    ids = _scene_ids_by_priority(d, "P1")
+    if not ids:
         return
-    pm = mtime_aware(ppath)
-    if pm < at:
-        add(E, "A-66", "%s 的写入时间早于 M6 确认时间 %s：属事后补签"
-                       "（原型/契约先做完，再回头补分析文档）" % (proto, c.get("at")))
+    m4p, m6p = os.path.join(d, "M4-flows.md"), os.path.join(d, "M6-review.md")
+    m4txt = read(m4p) if os.path.isfile(m4p) else ""
+    later, later_ids = "", set()
+    if os.path.isfile(m6p):
+        secs = sections(read(m6p))
+        for k, v in secs.items():
+            if "后置" in k or "下一批" in k:
+                later = v
+                break
+        if later:
+            header, rows = parse_table(later)
+            i_fb = next((i for i, h in enumerate(header) if "兜底" in h), -1)
+            for r in rows:
+                sid = cell(r, 0)
+                if not sid:
+                    continue
+                later_ids.add(sid)
+                if i_fb < 0 or len(cell(r, i_fb)) < 4:
+                    add(E, "A-35", "P1 场景 %s 进了后置批次，但没写兜底「今天先怎么过」" % sid)
+    miss = []
+    for sid in ids:
+        if sid in later_ids:
+            continue
+        if re.search(r"(?<![A-Za-z0-9])%s(?![0-9])" % re.escape(sid), m4txt):
+            continue
+        miss.append(sid)
+    if miss:
+        add(E, "A-35", "P1 场景 %s 没有下落：既不在 M4 流程里，也没进 M6 的「后置批次」"
+                       "（后置要写为什么不进本批 + 兜底）" % "、".join(miss))
 
 
 def scenarios_p0(d):
@@ -1594,8 +1647,8 @@ def main(argv):
     errors = [i for i in issues if i[0] == E]
     warns = [i for i in issues if i[0] == W]
     if "--quiet" not in argv:
-        scope = {0: "全量 46 条", 1: "第 1 段 24 条 + 跨阶段 6 条",
-                 2: "第 2 段 16 条 + 跨阶段 6 条"}[stage]
+        scope = {0: "全量 48 条", 1: "第 1 段 24 条 + 跨阶段 6 条",
+                 2: "第 2 段 18 条 + 跨阶段 6 条"}[stage]
         print("分析校验：%s（%s）" % (d, scope))
         print("-" * 72)
         for level, code, msg in issues:

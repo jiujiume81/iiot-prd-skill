@@ -15,7 +15,7 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 > SUITE=/Users/yuxiufu/WorkBuddy/原型PRD/iiot-prd-suite
 > ```
 >
-> 全部命令用绝对路径。五个脚本靠 `abspath(__file__)` 找 `shared/`，软链调用时它不解析软链。
+> 全部命令用绝对路径。这些脚本靠 `abspath(__file__)` 找 `shared/`，软链调用时它不解析软链。
 
 ## 一、进来先判断我在哪一段
 
@@ -120,7 +120,7 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 | M5 | `A-40`~`A-44` | 12 类覆盖（按行首列）、影响量化、降级动作、可追溯、补数口径 |
 | M6 | `A-50`、`A-50b`、`A-51`~`A-54` | 四角色 ≥10 问、疑问句、风险恰 5 条、结论二选一 |
 | 本段新增 | `A-35` | M3 的 P1 行逐条有下落（进流程 / 进后置清单） |
-| 本段新增 | `A-36` | 落契约不许早于评审签署：proto 的 mtime ≥ `confirmations.A2.at` 且 ≥ `M6` 的 mtime |
+| 本段新增 | `A-36` | 落契约不许早于评审签署：proto 的 mtime ≥ `confirmations.M6.at`（旧格式里叫 A2）且 ≥ `M6-review.md` 的 mtime |
 
 ## 四、references 索引
 

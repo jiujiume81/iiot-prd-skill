@@ -99,7 +99,7 @@
     "M3-scenarios.md": "8cd2e7564056",
     "M4-flows.md": "fb9f63dcc2ee",
     "M5-exceptions.md": "5db296dc7c0e",
-    "M6-review.md": "76d3e671a9d1"
+    "M6-review.md": "503c3e58aa22"
   },
   "matrix": {
     "enabledDims": [
@@ -193,19 +193,6 @@
           "S11",
           "S12"
         ],
-        "p1": [
-          "S5",
-          "S6",
-          "S9",
-          "S10",
-          "S13",
-          "S14",
-          "S15",
-          "S16",
-          "S17",
-          "S18",
-          "S19"
-        ],
         "roles": [
           "取样员",
           "来料检验员",
@@ -226,14 +213,14 @@
       "artifacts": {
         "M4-flows.md": "fb9f63dcc2ee",
         "M5-exceptions.md": "5db296dc7c0e",
-        "M6-review.md": "76d3e671a9d1"
+        "M6-review.md": "503c3e58aa22"
       },
       "export": {
         "proto": "example-03-incoming.proto.json",
         "artifacts": {
           "M4-flows.md": "fb9f63dcc2ee",
           "M5-exceptions.md": "5db296dc7c0e",
-          "M6-review.md": "76d3e671a9d1"
+          "M6-review.md": "503c3e58aa22"
         }
       }
     },
