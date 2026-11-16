@@ -392,7 +392,7 @@ def derive(state, d):
     """
     steps = state.get("steps") or []
     prev2 = ((state.get("stages") or {}).get("2") or {})
-    clean_hash = prev2.get("cleanHash")      # 只在 02 产物"干净通过"时刷新，derive 不覆盖
+    sealed = prev2.get("sealed")             # 只由 --seal 写，derive 不覆盖
     stages = {}
     for n in (1, 2):
         mine = [s for s in steps if s.get("stage") == n]
@@ -415,8 +415,15 @@ def derive(state, d):
             state["protoFile"] = proto
     if proto:
         stages["2"]["artifacts"][proto] = artifact_hash(os.path.join(d, proto))
-    if clean_hash:
-        stages["2"]["cleanHash"] = clean_hash
+    if sealed:
+        stages["2"]["sealed"] = sealed
+    # 第 3 段只记产物，不记状态（没有写入通道的状态必然恒假，见 09-pitfalls 案例 5）
+    if os.path.isdir(d):
+        outs = [f for f in os.listdir(d) if f.endswith(".html")]
+        dist = os.path.join(d, "dist")
+        if os.path.isdir(dist):
+            outs += [os.path.join("dist", f) for f in os.listdir(dist) if f.endswith(".html")]
+        stages["3"] = {"artifacts": {f: artifact_hash(os.path.join(d, f)) for f in outs}}
     # 只导三件。P1 不进来：它已经在 M3 的优先级列里，再复制一份进 export 就是两份事实，
     # M3 改一处、export 忘一处必漂（A-35 直接从 M3 的 P1 行找下落）。
     stages["1"]["export"] = {"p0": _scene_ids_by_priority(d, "P0"),
@@ -1422,9 +1429,10 @@ def check_semantic_only(d, gate):
     一个可以被"03 构建过"洗白的判据（那样 02 越界写完让 03 build 一次就过关了）。
 
         无渲染键                     → 不报（干净，与出处无关）
-        有渲染键 + 与 cleanHash 一致  → ERROR：02 交出来的就是这版，越界确实发生在出口
-        有渲染键 + 无 cleanHash      → ERROR：宁可误报（新项目常态）
-        有渲染键 + 与 cleanHash 不等  → WARN：文件在 02 之后被改过，可能是 03 加的
+        有渲染键 + 无 sealed                          → ERROR：02 从没交过一份纯净契约
+        有渲染键 + sealed 且 hash 不等                → WARN：签收后文件被改过（03 追加的就是这类）
+        有渲染键 + sealed 且 hash 相等                → ERROR：签收那版就含渲染键，sealed 不可信
+        （sealed 由 --seal 写入：全 A 系绿了才落盘，带病签收被拒绝）
     """
     proto = gate.get("protoFile") or ""
     if not proto:
@@ -1494,24 +1502,27 @@ def check_semantic_only(d, gate):
             hits.append("%s 的 %s 有 %d 条：组件登记与标注是第 3 段的活，02 交空数组"
                         % (proto, k, len(v)))
 
-    cur = artifact_hash(ppath)
-    clean = ((gate.get("stages") or {}).get("2") or {}).get("cleanHash")
-
     if not hits:
-        # 干净通过：记下"02 交的就是这一版"。这是本判据唯一的时点基准，
-        # 只在内容干净时刷新，所以它不会随文件被改而自己跟着变。
-        if clean != cur:
-            gate.setdefault("stages", {}).setdefault("2", {})["cleanHash"] = cur
-            _sync(os.path.join(d, STATE_FILE), gate)
         return
 
-    if clean and clean != cur:
+    # 先判内容，再判出处。出处只有一个客观依据：--seal 签收时记下的 protoHash。
+    # 「谁写的」本身不可知（同一文件 02/03 先后写），拿它当开关必被洗白——
+    # 用 html 指纹或 stage3 标记都会变成"02 越界写完让 03 跑一遍就过关"。
+    cur = _proto_sha16(ppath)
+    sealed = ((gate.get("stages") or {}).get("2") or {}).get("sealed") or {}
+    sh = sealed.get("protoHash") or ""
+    if not sh:
         for m in hits:
-            add(W, "A-67", m + "（文件在 02 出口后被改过：%s → %s。若这是你自己回改契约，把渲染键删掉后"
-                               "重跑本段，登记会自动刷新；否则这些键可能来自第 3 段）" % (clean, cur))
+            add(E, "A-67", m + "（02 还没签收过一份纯净契约：先用 --stage 2 --seal 签收）")
+    elif sh != cur:
+        for m in hits:
+            add(W, "A-67", m + "（签收后文件被改过：%s → %s。03 追加渲染键就是这一类；"
+                               "若这是你自己回改契约，清干净后重签 --stage 2 --seal）" % (sh[:8], cur[:8]))
     else:
+        # 理论上不可能：--seal 拒绝带病签收，所以"签收那版就含渲染键"意味着 sealed 被手改
         for m in hits:
-            add(E, "A-67", m)
+            add(E, "A-67", m + "（当前契约与签收指纹一致却含渲染键：sealed 记录不可信，"
+                               "清干净后重签）")
 
 
 def _proto_sha16(path):
@@ -1521,37 +1532,27 @@ def _proto_sha16(path):
 
 
 def check_stage3_stale(d, gate):
-    """A-68：存在 03 构建的容器，但它的 prd-source 指纹不是当前这份契约。WARN，不拦。
+    """A-68：02 签收之后，M4/M5/M6 又被改过 → 契约需重出重签。WARN。
 
-    只把 html 当作"03 动过手"的**证据**，绝不用它当"02 没越界"的**豁免**——
-    后者会变成"02 写完树让 03 build 一次就过关"。判断越界只看 A-67 的内容×登记。
+    触发依据只有 sealed.mdHashes —— 和 A-67 用同一个 sealed 快照。判据守的时点只能有一个开关，
+    两个就是两个真相（这也是 --mark / upstream / html 指纹三套方案被否掉的原因）。
+
+    已知边界（不实现）：若有人直接改 proto 不动 md，A-68 不响，只有 A-67 的 WARN 会说"文件被改过"。
+    02 的规矩是 proto 从 md 推，为这条加 proto 语义子集 hash 等于把"两区"再做一遍，不值。
     """
-    proto = gate.get("protoFile") or ""
-    ppath = os.path.join(d, proto) if proto else ""
-    if not (proto and os.path.isfile(ppath)):
+    sealed = ((gate.get("stages") or {}).get("2") or {}).get("sealed") or {}
+    frozen = sealed.get("mdHashes") or {}
+    if not frozen:
         return
-    cur = _proto_sha16(ppath)
-    seen = []
-    cands = []
-    if os.path.isdir(d):
-        cands += [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".html")]
-        dist = os.path.join(d, "dist")
-        if os.path.isdir(dist):
-            cands += [os.path.join(dist, f) for f in os.listdir(dist) if f.endswith(".html")]
-    for p in cands:
-        try:
-            head = open(p, encoding="utf-8", errors="ignore").read(3000)
-        except OSError:
-            continue
-        m = re.search(r'name="prd-source" content="sha256:([0-9a-f]{16})"', head)
-        if m:
-            seen.append((os.path.basename(p), m.group(1)))
-    if not seen:
-        return
-    if any(h == cur for _, h in seen):
-        return
-    add(W, "A-68", "第 3 段的容器产物是旧版（%s 的指纹 %s ≠ 当前契约 %s）：改了契约要重出容器"
-        % ("、".join(n for n, _ in seen[:3]), seen[0][1], cur))
+    changed = []
+    for f, h in sorted(frozen.items()):
+        cur = artifact_hash(os.path.join(d, f))
+        if cur and h and cur != h:
+            changed.append(f)
+    if changed:
+        add(W, "A-68", "第 2 段产物在签收后被改过（%s）：契约需重出并重签 —— 跑 "
+                       "--stage 2 --seal。在那之前 A-67 对渲染键只报 WARN，不构成闸门"
+            % "、".join(changed))
 
 
 def check_handoff_time(d, gate):
@@ -1886,7 +1887,54 @@ def main(argv):
         print("-" * 72)
     print("结果：ERROR=%d  WARN=%d  %s"
           % (len(errors), len(warns), "放行" if not errors else "拦截"))
+
+    if "--seal" in argv:
+        return do_seal(d, issues, stage, force="--force" in argv)
     return 1 if errors else 0
+
+
+def do_seal(d, issues, stage, force=False):
+    """--seal：全绿才签收，写 stages["2"].sealed = {at, protoHash, mdHashes}。
+
+    能带病签收的签收等于没有签收，所以有 ERROR 一律拒绝，且不写盘。
+    """
+    if stage != 2:
+        print("--seal 只能在 --stage 2 用（签收的是第 2 段的出口）")
+        return 2
+    errors = [i for i in issues if i[0] == E]
+    if errors:
+        print("拒绝签收：还有 %d 条 ERROR。带病签收等于没签收，先全部修绿再跑 --seal。" % len(errors))
+        return 1
+
+    state = load_state(d)
+    if state is None:
+        return 2
+    proto = state.get("protoFile") or ""
+    ppath = os.path.join(d, proto) if proto else ""
+    if not (proto and os.path.isfile(ppath)):
+        print("拒绝签收：找不到当前契约（%s）。第 2 段的出口必须是一份 {产品}.proto.json" % (proto or "?"))
+        return 1
+
+    ph = _proto_sha16(ppath)
+    old = ((state.get("stages") or {}).get("2") or {}).get("sealed") or {}
+    if old.get("protoHash") and old.get("protoHash") != ph and not force:
+        print("契约在签收后被改过（%s → %s）。确认要重新签收请加 --force"
+              % (old["protoHash"][:8], ph[:8]))
+        return 1
+
+    now = datetime.now().astimezone().replace(microsecond=0).isoformat()
+    sealed = {"at": now, "protoHash": ph,
+              "mdHashes": {f: artifact_hash(os.path.join(d, f))
+                           for f in ("M4-flows.md", "M5-exceptions.md", "M6-review.md")}}
+    state.setdefault("stages", {}).setdefault("2", {})["sealed"] = sealed
+    _sync(os.path.join(d, STATE_FILE), state)
+
+    if old:
+        print("旧 sealed 已作废：at=%s / protoHash=%s" % (old.get("at"), (old.get("protoHash") or "?")[:4]))
+    print("已签收第 2 段出口：at=%s  protoHash=%s" % (now, ph))
+    print("已冻结 M4/M5/M6 指纹：%s" % " / ".join(
+        "%s=%s" % (f.split("-")[0], h) for f, h in sealed["mdHashes"].items()))
+    return 0
 
 
 if __name__ == "__main__":

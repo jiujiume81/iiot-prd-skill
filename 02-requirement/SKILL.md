@@ -62,6 +62,9 @@ python3 $SUITE/shared/bin/check_contract.py --half req analysis/<产品>/{产品
 
 # 切片：上限、依赖成环、可独立验收（--plan 读的是切片文件，不是 proto）
 python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
+
+# 出口签收（全绿才落盘）：写 stages["2"].sealed = {at, protoHash, mdHashes}
+python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage 2 --seal
 ```
 
 三件事必须说清：
@@ -121,8 +124,8 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 | M6 | `A-50`、`A-50b`、`A-51`~`A-54` | 四角色 ≥10 问、疑问句、风险恰 5 条、结论二选一 |
 | 本段新增 | `A-35` | M3 的 P1 行逐条有下落（进流程 / 进后置清单） |
 | 本段新增 | `A-36` | 落契约不许早于评审签署：proto 的 mtime ≥ `confirmations.M6.at`（旧格式里叫 A2）且 ≥ `M6-review.md` 的 mtime |
-| 本段新增 | `A-67` | **语义半边纯净度**：proto 顶层键、`pages[]`、`contract`、`capabilities[]` 走白名单；`modules[].pageGroups`、`ui`、`componentTree` 等渲染键。判定看**内容 × 是否与 02 出口那一版一致**：一致或没登记 → ERROR；02 之后被改过 → WARN（可能来自 03） |
-| 本段新增 | `A-68` | 存在 03 构建的容器，但 `prd-source` 指纹不是当前契约 → WARN「改了契约要重出容器」。它只当"03 动过手"的证据，**绝不当"02 没越界"的豁免** |
+| 本段新增 | `A-67` | **语义半边纯净度**：proto 顶层键、`pages[]`、`contract`、`capabilities[]` 走白名单；`modules[].pageGroups`、`ui`、`componentTree` 等渲染键。**先判内容再判出处**：无渲染键不报；有键但没 `sealed` → ERROR；有 `sealed` 且 hash 不等 → WARN（03 追加的就是这类）；hash 相等却仍含键 → ERROR（sealed 不可信） |
+| 本段新增 | `A-68` | 签收后 M4/M5/M6 又被改过 → WARN「契约需重出并重签」。和 `A-67` 共用同一个 `sealed` 快照：**判据守的时点只能有一个开关** |
 
 ## 四、references 索引
 
@@ -153,7 +156,8 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 2. 评审写成「建议加强权限校验」——含"建议/优化/提升/加强"且没有问号，`A-52` 直接红。
 3. 六份 md 里写出 `componentTree`、`interactions`、`ui.kind`、`pages[].prd`——`A-63` 红（**它只扫 md，不扫 proto**）。
 4. proto 里替 03 写页面结构——`A-67` 红（顶层键与 `pages[]` 项走白名单）。这两条各管一头：`A-63` 管文档措辞，`A-67` 管契约结构，谁也替不了谁。
-5. **`A-67` 判的是"02 交出的那一刻"**。03 完工后同一个文件合法地含渲染键，那时 `A-67` 只报 WARN 并标明"文件在 02 出口后被改过"。要复核 02 的纯净度，请对**02 出口那一版**跑，不要对当前文件下结论。
+5. **`A-67` 的时点基准是 `--seal`**。签收那一刻契约是干净的；03 之后追加渲染键只会让它变 WARN，不会变红。要恢复严格判定：清干净后重签（`--stage 2 --seal`）。
+6. **交付 02 必须签收**：`--stage 2 --seal` 全绿才落盘，有 ERROR 会被拒绝——**能带病签收的签收等于没有签收**。
 
 **`A-63` 的边界（别照着错的用例去扩词表）**：
 

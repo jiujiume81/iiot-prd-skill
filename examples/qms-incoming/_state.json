@@ -216,7 +216,15 @@
         "M6-review.md": "503c3e58aa22",
         "example-03-incoming.proto.json": "4ad9b15bcf6a"
       },
-      "cleanHash": "4ad9b15bcf6a",
+      "sealed": {
+        "at": "2026-11-16T11:34:30+08:00",
+        "protoHash": "4ad9b15bcf6aa257",
+        "mdHashes": {
+          "M4-flows.md": "fb9f63dcc2ee",
+          "M5-exceptions.md": "5db296dc7c0e",
+          "M6-review.md": "503c3e58aa22"
+        }
+      },
       "export": {
         "proto": "example-03-incoming.proto.json",
         "artifacts": {
@@ -225,6 +233,9 @@
           "M6-review.md": "503c3e58aa22"
         }
       }
+    },
+    "3": {
+      "artifacts": {}
     }
   }
 }

@@ -21,8 +21,8 @@
 | M6 | `A-50`、`A-50b`、`A-51`~`A-54` | 四角色 ≥10 问、疑问句、风险恰 5 条、结论二选一 |
 | 跨段 | `A-60`、`A-60b`、`A-61`、`A-62`、`A-63`、`A-64` | 两段都跑：进度真伪、分步痕迹、含糊词、越界、空话 |
 | 反补签 | `A-36` | `{产品}.proto.json` 的写入时间早于 M6 确认时间、或早于 `M6-review.md` = 事后补签（移植自旧 `check_gate` 的 `G-10`） |
-| 纯净度 | `A-67` | 白名单管顶层键 / `pages[]` / `contract` / `capabilities[]`。判定 = **内容有没有渲染键 × 这份内容是不是 02 交的那版**：无键不报；有键且与出口一致（或无登记）→ ERROR；有键但出口后被改 → WARN |
-| 容器过期 | `A-68` | 有 03 构建的容器，但 `prd-source` 指纹 ≠ 当前契约 → WARN「改了契约要重出容器」 |
+| 纯净度 | `A-67` | 先判内容（有没有渲染键），再判出处（`sealed.protoHash`）：无键不报；有键无 sealed → ERROR；hash 不等 → WARN；hash 相等却含键 → ERROR（sealed 不可信） |
+| 签收过期 | `A-68` | 签收后 M4/M5/M6 又变 → WARN「契约需重出并重签」，与 A-67 共用同一个 `sealed` |
 
 `A-63` 的越界词表在这一段**换过表**：`proto.json` / `capabilities[]` 是合法产物，只禁 `componentTree` / `pages[]`。
 
@@ -51,4 +51,4 @@ python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage all   # �
 python3 $SUITE/shared/bin/check_contract.py --half req analysis/<产品>/<产品>.proto.json
 ```
 
-三条全绿才算交出去。`--half req` 绿只等于「需求这一半没矛盾」，不等于契约成立 —— 那是 03 交付前不带 `--half` 的全场。
+三条全绿才算交出去，再用 `--stage 2 --seal` 签收。`--half req` 绿只等于「需求这一半没矛盾」，不等于契约成立 —— 那是 03 交付前不带 `--half` 的全场。
