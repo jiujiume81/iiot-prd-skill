@@ -28,29 +28,6 @@
     "pg-iqc-ledger",
     "pg-iqc-detail",
     "pg-iqc-sample"
-   ],
-   "pageGroups": [
-    {
-     "key": "exec",
-     "title": "检验执行",
-     "children": [
-      {
-       "key": "ledger",
-       "title": "来料检验台账",
-       "page": "pg-iqc-ledger"
-      },
-      {
-       "key": "detail",
-       "title": "检验报告详情",
-       "page": "pg-iqc-detail"
-      },
-      {
-       "key": "pda",
-       "title": "取样任务",
-       "page": "pg-iqc-sample"
-      }
-     ]
-    }
    ]
   }
  ],

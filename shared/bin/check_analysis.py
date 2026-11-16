@@ -1442,7 +1442,15 @@ def check_semantic_only(d, gate):
                     add(E, "A-67", "%s 的 pages[%d].contract 出现 %s：只允许 %s"
                         % (proto, i, k, "/".join(sorted(CONTRACT_ALLOWED))))
 
-    # ③ 命令：承载形式是 03 的决策
+    # ③ modules：目录分组是 03 的活。02 手里只有页面骨架，写分组只能是猜，
+    #    而猜完 03 会当既定结构继承。要表达「这几页是一组」，用 pages[].parentId。
+    #    L2-74 是 `if not groups: continue`，02 不写不会误判；03 有 parentId 兜底。
+    for i, m in enumerate(doc.get("modules") or []):
+        if isinstance(m, dict) and "pageGroups" in m:
+            add(E, "A-67", "%s 的 modules[%d] 写了 pageGroups（页面目录分组）：02 只给页面骨架，"
+                           "目录怎么组织是 03 按 parentId 归并出来的，不由 02 猜" % (proto, i))
+
+    # ④ 命令：承载形式是 03 的决策
     for c in (doc.get("capabilities") or []):
         if not isinstance(c, dict):
             continue
@@ -1454,7 +1462,7 @@ def check_semantic_only(d, gate):
                 add(E, "A-67", "%s 的命令 %s 出现 %s：只允许 %s"
                     % (proto, c.get("id") or "(无 id)", k, "/".join(sorted(CAP_ALLOWED))))
 
-    # ④ 组件登记与标注：键必须在（L1-01 要），值必须空
+    # ⑤ 组件登记与标注：键必须在（L1-01 要），值必须空
     for k in MUST_BE_EMPTY:
         v = doc.get(k)
         if isinstance(v, list) and v:
