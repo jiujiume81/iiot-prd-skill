@@ -13,9 +13,9 @@
 
 退出码：0 = 放行，1 = 拦截（有 ERROR），2 = 用法错误。
 
---stage 的分工（24 + 19 + 6 = 49；原 mfg 46 条 + A-35 + A-36 + A-67）：
+--stage 的分工（24 + 20 + 6 = 50；原 mfg 46 条 + A-35 + A-36 + A-67 + A-68）：
   stage 1 = A-00 / A-01~06 / A-10~14 / A-20~26 / A-24b / A-25b~e        （24 条）
-  stage 2 = A-30~34 / A-35 / A-36 / A-40~44 / A-50~54 / A-67          （19 条）
+  stage 2 = A-30~34 / A-35 / A-36 / A-40~44 / A-50~54 / A-67 / A-68   （20 条）
   跨阶段  = A-60 / A-60b / A-61 / A-62 / A-63 / A-64                   （6 条，两段都跑）
   A-1x 是小节族（按文件查必需二级标题），不计入 46，但同样按 stage 过滤。
 
@@ -383,8 +383,16 @@ def _roles(d):
 
 
 def derive(state, d):
-    """把 steps 汇总成 stages，并导出 01→02 的机读交接块。纯派生物，不写盘。"""
+    """把 steps 汇总成 stages，并导出 01→02 的机读交接块。纯派生物，不写盘。
+
+    例外：stages["3"].status 不由 steps 推（第 3 段没有对应的 M 文件），它由人或 03 显式写。
+    只有它等于 done 时才认定「03 已完工」——默认 pending，宁可误报不静默放行。
+    """
     steps = state.get("steps") or []
+    prev3 = ((state.get("stages") or {}).get("3") or {})
+    p3status = (prev3.get("status") or "pending")
+    upstream = (prev3.get("upstream") or {})
+    stage2_files = [s["file"] for s in steps if s.get("stage") == 2]
     stages = {}
     for n in (1, 2, 3):
         mine = [s for s in steps if s.get("stage") == n]
@@ -396,7 +404,7 @@ def derive(state, d):
         else:
             status = "pending"
         stages[str(n)] = {
-            "status": status,
+            "status": p3status if n == 3 else status,
             "artifacts": {s["file"]: artifact_hash(os.path.join(d, s["file"])) for s in mine},
         }
     # stage 3 的产物是 proto 与容器，不在 M 文件里
@@ -407,6 +415,12 @@ def derive(state, d):
             proto = found[0]
             state["protoFile"] = proto
     stages["3"]["artifacts"] = {proto: artifact_hash(os.path.join(d, proto))} if proto else {}
+    # 03 标 done 的那一刻，把当时的 M4/M5/M6 指纹冻结成 upstream 快照。
+    # 之后 02 的产物一变，A-68 就能指出「03 需要重做」——否则「03 已完成」会永远成立。
+    if p3status == "done":
+        if not upstream:
+            upstream = {f: artifact_hash(os.path.join(d, f)) for f in stage2_files}
+        stages["3"]["upstream"] = upstream
     # 只导三件。P1 不进来：它已经在 M3 的优先级列里，再复制一份进 export 就是两份事实，
     # M3 改一处、export 忘一处必漂（A-35 直接从 M3 的 P1 行找下落）。
     stages["1"]["export"] = {"p0": _scene_ids_by_priority(d, "P0"),
@@ -1360,6 +1374,7 @@ def check(d, stage=0):
     if stage in (0, 2):
         check_handoff_time(d, gate)
         check_semantic_only(d, gate)
+        check_stage3_stale(d, gate)
 
     # 未解决待确认项（M4 存在即判，两段都会跑到）
     for q in (gate.get("openQuestions") or []):
@@ -1403,7 +1418,14 @@ MUST_BE_EMPTY = {"components", "annotations"}
 
 
 def check_semantic_only(d, gate):
-    """A-67：02 交出的 proto 不许含渲染半边。只在 --stage 2（与 all）跑。"""
+    """A-67：02 交出的 proto 不许含渲染半边。
+
+    时点：本判据判的是「02 交出的东西」，读的却是「文件当前内容」，两者只在 02 出口那一刻重合。
+    所以当 stages["3"].status == "done"（03 已完工）时，文件里的渲染键应来自 03，降 WARN 并说清楚；
+    stages["3"] 缺失或不是 done 时一律 ERROR —— 默认从严，宁可误报也不静默放行。
+    """
+    stages = gate.get("stages") or {}
+    done3 = (stages.get("3") or {}).get("status") == "done"
     proto = gate.get("protoFile") or ""
     if not proto:
         found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
@@ -1416,13 +1438,20 @@ def check_semantic_only(d, gate):
         add(E, "A-67", "%s 不是合法 JSON：%s" % (proto, exc))
         return
 
+    def emit(msg):
+        if done3:
+            add(W, "A-67", msg + "（第 3 段已标 done：本次不拦。要复核 02 的纯净度，"
+                                 "请对 02 出口时的副本跑）")
+        else:
+            add(E, "A-67", msg)
+
     # ① 顶层键
     for k in doc:
         if k in TOP_FORBIDDEN:
-            add(E, "A-67", "%s 写了容器级键 %s：这是第 3 段的活，02 只交语义半边" % (proto, k))
+            emit("%s 写了容器级键 %s：这是第 3 段的活，02 只交语义半边" % (proto, k))
         elif k not in TOP_ALLOWED:
-            add(E, "A-67", "%s 顶层键 %s 不在 02 的白名单里（schema 只有 %d 个键）："
-                           "渲染半边由 03 在同一个文件上追加" % (proto, k, len(TOP_ALLOWED)))
+            emit("%s 顶层键 %s 不在 02 的白名单里（schema 只有 %d 个键）："
+                 "渲染半边由 03 在同一个文件上追加" % (proto, k, len(TOP_ALLOWED)))
 
     # ② 页面项
     for i, pg in enumerate(doc.get("pages") or []):
@@ -1430,25 +1459,25 @@ def check_semantic_only(d, gate):
             continue
         for k in pg:
             if k in PAGE_FORBIDDEN:
-                add(E, "A-67", "%s 写了渲染半边（pages[%d].%s）：这是第 3 段的活。"
-                               "02 只交语义半边；页面结构由 03 在同一个文件上追加" % (proto, i, k))
+                emit("%s 写了渲染半边（pages[%d].%s）：这是第 3 段的活。"
+                     "02 只交语义半边；页面结构由 03 在同一个文件上追加" % (proto, i, k))
             elif k not in PAGE_ALLOWED:
-                add(E, "A-67", "%s 的 pages[%d] 出现 %s：02 的页面项只允许 %s"
-                    % (proto, i, k, "/".join(sorted(PAGE_ALLOWED))))
+                emit("%s 的 pages[%d] 出现 %s：02 的页面项只允许 %s"
+                     % (proto, i, k, "/".join(sorted(PAGE_ALLOWED))))
         c = pg.get("contract")
         if isinstance(c, dict):
             for k in c:
                 if k not in CONTRACT_ALLOWED:
-                    add(E, "A-67", "%s 的 pages[%d].contract 出现 %s：只允许 %s"
-                        % (proto, i, k, "/".join(sorted(CONTRACT_ALLOWED))))
+                    emit("%s 的 pages[%d].contract 出现 %s：只允许 %s"
+                         % (proto, i, k, "/".join(sorted(CONTRACT_ALLOWED))))
 
     # ③ modules：目录分组是 03 的活。02 手里只有页面骨架，写分组只能是猜，
-    #    而猜完 03 会当既定结构继承。要表达「这几页是一组」，用 pages[].parentId。
-    #    L2-74 是 `if not groups: continue`，02 不写不会误判；03 有 parentId 兜底。
+    #    猜完 03 会当既定结构继承。要表达「这几页是一组」，用 pages[].parentId。
+    #    （注：L2-74 不是空判据——它校验空壳组/跨模块挂载/同页两次，只是没有 pageGroups 时不遍历。）
     for i, m in enumerate(doc.get("modules") or []):
         if isinstance(m, dict) and "pageGroups" in m:
-            add(E, "A-67", "%s 的 modules[%d] 写了 pageGroups（页面目录分组）：02 只给页面骨架，"
-                           "目录怎么组织是 03 按 parentId 归并出来的，不由 02 猜" % (proto, i))
+            emit("%s 的 modules[%d] 写了 pageGroups（页面目录分组）：02 只给页面骨架，"
+                 "目录怎么组织是 03 按 parentId 归并出来的，不由 02 猜" % (proto, i))
 
     # ④ 命令：承载形式是 03 的决策
     for c in (doc.get("capabilities") or []):
@@ -1456,18 +1485,43 @@ def check_semantic_only(d, gate):
             continue
         for k in c:
             if k in CAP_FORBIDDEN:
-                add(E, "A-67", "%s 的命令 %s 写了 ui（承载形式）：按钮弹框还是抽屉是 03 的决策"
-                    % (proto, c.get("id") or "(无 id)"))
+                emit("%s 的命令 %s 写了 ui（承载形式）：按钮弹框还是抽屉是 03 的决策"
+                     % (proto, c.get("id") or "(无 id)"))
             elif k not in CAP_ALLOWED:
-                add(E, "A-67", "%s 的命令 %s 出现 %s：只允许 %s"
-                    % (proto, c.get("id") or "(无 id)", k, "/".join(sorted(CAP_ALLOWED))))
+                emit("%s 的命令 %s 出现 %s：只允许 %s"
+                     % (proto, c.get("id") or "(无 id)", k, "/".join(sorted(CAP_ALLOWED))))
 
     # ⑤ 组件登记与标注：键必须在（L1-01 要），值必须空
     for k in MUST_BE_EMPTY:
         v = doc.get(k)
         if isinstance(v, list) and v:
-            add(E, "A-67", "%s 的 %s 有 %d 条：组件登记与标注是第 3 段的活，02 交空数组"
-                % (proto, k, len(v)))
+            emit("%s 的 %s 有 %d 条：组件登记与标注是第 3 段的活，02 交空数组"
+                 % (proto, k, len(v)))
+
+
+def check_stage3_stale(d, gate):
+    """A-68：03 已标 done 之后，02 的产物若再变，03 必须重做。WARN，不拦。
+
+    为什么需要它：A-67 在 03 done 后降 WARN，否则"回 02 改需求"会让用户看到 29 条假红。
+    但没有 A-68，这个 WARN 就永久成立——02 越界写渲染键也没人拦。
+    A-68 的作用是让"03 已完成"这个状态在 02 改动后自动失效：
+    看到它就把 stages["3"].status 置回 pending，A-67 立刻恢复 ERROR。
+    """
+    st3 = (gate.get("stages") or {}).get("3") or {}
+    if st3.get("status") != "done":
+        return
+    upstream = st3.get("upstream") or {}
+    if not upstream:
+        add(W, "A-68", "第 3 段标了 done 但没有 upstream 快照：无法判断 02 是否已变，请重跑 --upgrade 重建")
+        return
+    changed = []
+    for f, h in sorted(upstream.items()):
+        cur = artifact_hash(os.path.join(d, f))
+        if cur and h and cur != h:
+            changed.append(f)
+    if changed:
+        add(W, "A-68", "第 2 段产物已变（%s）：第 3 段需重做。把 stages[\"3\"].status 置回 pending "
+                       "后再跑本段，A-67 会恢复严格判定" % "、".join(changed))
 
 
 def check_handoff_time(d, gate):
@@ -1757,8 +1811,8 @@ def main(argv):
     errors = [i for i in issues if i[0] == E]
     warns = [i for i in issues if i[0] == W]
     if "--quiet" not in argv:
-        scope = {0: "全量 49 条", 1: "第 1 段 24 条 + 跨阶段 6 条",
-                 2: "第 2 段 19 条 + 跨阶段 6 条"}[stage]
+        scope = {0: "全量 50 条", 1: "第 1 段 24 条 + 跨阶段 6 条",
+                 2: "第 2 段 20 条 + 跨阶段 6 条"}[stage]
         print("分析校验：%s（%s）" % (d, scope))
         print("-" * 72)
         for level, code, msg in issues:

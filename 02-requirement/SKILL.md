@@ -54,7 +54,7 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 # 进来先看状态
 python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --status --stage 2
 
-# 本段判据（19 条 + 6 条跨阶段）
+# 本段判据（20 条 + 6 条跨阶段）
 python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage 2
 
 # 契约需求半边（10 条页面/渲染向判据跳过，其余 90 多条照跑；跳了哪几条会打印出来）
@@ -112,7 +112,7 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 
 判据 `A-35`（本段新增）：从 `M3` 场景表的 P1 行逐条找下落，**进流程或进后置清单，找不到就红**。P1 清单不另存一份——`M3` 的优先级列就是唯一源，复制一份到 `export` 里必然漂。
 
-### 判据索引（19 条本段）
+### 判据索引（20 条本段）
 
 | 组 | 编号 | 管什么 |
 |---|---|---|
@@ -121,7 +121,8 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 | M6 | `A-50`、`A-50b`、`A-51`~`A-54` | 四角色 ≥10 问、疑问句、风险恰 5 条、结论二选一 |
 | 本段新增 | `A-35` | M3 的 P1 行逐条有下落（进流程 / 进后置清单） |
 | 本段新增 | `A-36` | 落契约不许早于评审签署：proto 的 mtime ≥ `confirmations.M6.at`（旧格式里叫 A2）且 ≥ `M6-review.md` 的 mtime |
-| 本段新增 | `A-67` | **语义半边纯净度**：proto 顶层键与 `pages[]` 项走白名单，出现 `componentTree` / `interactions` / `prd` / `capabilities[].ui` / `nav` / `skinTokens` 即 ERROR（渲染半边属 03） |
+| 本段新增 | `A-67` | **语义半边纯净度**：proto 顶层键、`pages[]`、`contract`、`capabilities[]` 走白名单；`modules[].pageGroups`、`ui`、`componentTree` 等渲染键即 ERROR（`stages["3"]` 已 done 时降 WARN） |
+| 本段新增 | `A-68` | 03 标 done 后 02 产物又变了 → WARN「第 3 段需重做」。它让「03 已完成」在 02 改动后自动失效，否则 `A-67` 会永久降级 |
 
 ## 四、references 索引
 
