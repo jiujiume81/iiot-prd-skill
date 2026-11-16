@@ -1369,28 +1369,37 @@ def check(d, stage=0):
 
 
 # ---------------------------------------------------------------- A-67 语义半边纯净度
-# 02 只许写语义半边，渲染半边（组件树/交互/页面 PRD/命令承载形式）是 03 的活。
-# 用白名单不用黑名单：黑名单只能拦你想得到的键，03 以后加 chartHints / annotationAnchors，
-# 02 就可能跟着写进去。白名单把「02 能写什么」变成封闭集合，扩集要改常量、写理由——摩擦是故意的。
+# 02 只许写语义半边，渲染半边（组件树/交互/页面 PRD/页面态/命令承载）是 03 的活。
+# 用白名单不用黑名单：黑名单只拦得到想得到的键，03 以后加 chartHints / annotationAnchors，
+# 02 就可能跟着写进去。白名单让「02 能写什么」成为封闭集合，扩集要改常量、写理由。
 #
-# 注意：实际契约的键名与 ARCH 里的叫法不同（ARCH 写 stateMachine / businessRules，
-# 真实契约是 stateMachines / guards），所以白名单按**真实契约**列，两个旧名作兼容别名。
-A67_ALLOWED_TOP = {
-    # 骨架
-    "schemaVersion", "product", "meta", "modules",
-    # 语义本色
-    "actors", "requirements", "capabilities", "stateMachines", "stateMachine",
-    "guards", "businessRules", "decisions", "fieldCatalog", "dataModel", "dataSources",
-    # 页面骨架（不含结构）
-    "pages", "slices",
-    # 判据要用的登记位
-    "components", "annotations", "openQuestions",
+# 【白名单必须从真实产物反推】顶层 17 个键 = shared/schemas/proto.schema.json 的 properties；
+# 页面键 = 四个样例 pages[] 的并集；contract 子键 = 四个样例 contract 的并集
+# （实跑：actor / doneWhen / entryFrom / owns / submitBoundary / task）。
+# 凭「02 该写什么」正推必漏——第一版漏了 contract，02 连命令归属都交不出来。
+TOP_ALLOWED = {
+    "schemaVersion", "meta", "actors", "modules", "pages", "capabilities",
+    "stateMachines", "dataModel", "dataSources", "requirements", "decisions",
+    "fieldCatalog", "guards", "openQuestions", "slices", "components", "annotations",
 }
-# contract.owns 是语义（哪一页负责哪条命令、全局唯一），不是渲染——03 靠它决定按钮画在哪个页面。
-# 它必须由 02 定，否则 L2-21/L2-91 在 03 那边无从判。
-A67_ALLOWED_PAGE = {"id", "moduleId", "target", "route", "title", "layout", "entity",
-                    "listRole", "contract"}
-A67_FORBIDDEN_PAGE = ("componentTree", "interactions", "prd")
+# 不在 schema 里、属 03 的容器扩展
+TOP_FORBIDDEN = {"nav", "skinTokens"}
+
+PAGE_ALLOWED = {"id", "moduleId", "target", "route", "title", "layout", "entity",
+                "listRole", "parentId", "subtitle", "notApplicableStates", "contract"}
+PAGE_FORBIDDEN = {"componentTree", "interactions", "prd", "states", "pda"}
+
+CONTRACT_ALLOWED = {"owns", "actor", "doneWhen", "entryFrom", "submitBoundary", "task"}
+
+# 从四个样例 capabilities[] 的并集反推。label 少了会让 L2-52（命令必须有用户可见动作名）
+# 与 A-67 直接打架：一个说必须有，一个说写了就错。
+CAP_ALLOWED = {"id", "name", "label", "actor", "entity", "from", "to", "policy",
+               "reason", "guard", "stage", "sameActorOk", "target", "placement", "pageIds"}
+CAP_FORBIDDEN = {"ui"}
+
+# 这两个键在 schema 的 required 里（L1-01 要它们存在），但值只能为空——
+# 组件登记与标注都是 03 的产物。允许空数组、非空即红，这样 02 不会过不了自己的闸门。
+MUST_BE_EMPTY = {"components", "annotations"}
 
 
 def check_semantic_only(d, gate):
@@ -1407,26 +1416,51 @@ def check_semantic_only(d, gate):
         add(E, "A-67", "%s 不是合法 JSON：%s" % (proto, exc))
         return
 
+    # ① 顶层键
     for k in doc:
-        if k not in A67_ALLOWED_TOP:
-            add(E, "A-67", "%s 顶层键 %s 不在 02 的白名单里：02 只交语义半边，"
-                           "渲染半边由 03 在同一个文件上追加" % (proto, k))
+        if k in TOP_FORBIDDEN:
+            add(E, "A-67", "%s 写了容器级键 %s：这是第 3 段的活，02 只交语义半边" % (proto, k))
+        elif k not in TOP_ALLOWED:
+            add(E, "A-67", "%s 顶层键 %s 不在 02 的白名单里（schema 只有 %d 个键）："
+                           "渲染半边由 03 在同一个文件上追加" % (proto, k, len(TOP_ALLOWED)))
 
+    # ② 页面项
     for i, pg in enumerate(doc.get("pages") or []):
         if not isinstance(pg, dict):
             continue
         for k in pg:
-            if k in A67_FORBIDDEN_PAGE:
+            if k in PAGE_FORBIDDEN:
                 add(E, "A-67", "%s 写了渲染半边（pages[%d].%s）：这是第 3 段的活。"
                                "02 只交语义半边；页面结构由 03 在同一个文件上追加" % (proto, i, k))
-            elif k not in A67_ALLOWED_PAGE:
+            elif k not in PAGE_ALLOWED:
                 add(E, "A-67", "%s 的 pages[%d] 出现 %s：02 的页面项只允许 %s"
-                    % (proto, i, k, "/".join(sorted(A67_ALLOWED_PAGE))))
+                    % (proto, i, k, "/".join(sorted(PAGE_ALLOWED))))
+        c = pg.get("contract")
+        if isinstance(c, dict):
+            for k in c:
+                if k not in CONTRACT_ALLOWED:
+                    add(E, "A-67", "%s 的 pages[%d].contract 出现 %s：只允许 %s"
+                        % (proto, i, k, "/".join(sorted(CONTRACT_ALLOWED))))
 
+    # ③ 命令：承载形式是 03 的决策
     for c in (doc.get("capabilities") or []):
-        if isinstance(c, dict) and "ui" in c:
-            add(E, "A-67", "%s 的命令 %s 写了 ui（承载形式）：按钮弹框还是抽屉是 03 的决策"
-                % (proto, c.get("id") or "(无 id)"))
+        if not isinstance(c, dict):
+            continue
+        for k in c:
+            if k in CAP_FORBIDDEN:
+                add(E, "A-67", "%s 的命令 %s 写了 ui（承载形式）：按钮弹框还是抽屉是 03 的决策"
+                    % (proto, c.get("id") or "(无 id)"))
+            elif k not in CAP_ALLOWED:
+                add(E, "A-67", "%s 的命令 %s 出现 %s：只允许 %s"
+                    % (proto, c.get("id") or "(无 id)", k, "/".join(sorted(CAP_ALLOWED))))
+
+    # ④ 组件登记与标注：键必须在（L1-01 要），值必须空
+    for k in MUST_BE_EMPTY:
+        v = doc.get(k)
+        if isinstance(v, list) and v:
+            add(E, "A-67", "%s 的 %s 有 %d 条：组件登记与标注是第 3 段的活，02 交空数组"
+                % (proto, k, len(v)))
+
 
 def check_handoff_time(d, gate):
     """A-36（移植自 check_gate 的 G-10）：产物先写完、确认时间后补 = 事后补签。

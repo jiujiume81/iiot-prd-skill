@@ -685,39 +685,7 @@
    "status": "confirmed"
   }
  ],
- "components": [
-  {
-   "id": "c-1",
-   "name": "报告列表",
-   "type": "DataTable",
-   "category": "pc-data",
-   "states": [
-    "default",
-    "loading",
-    "empty",
-    "zero-result",
-    "error"
-   ],
-   "props": {
-    "size": "xs",
-    "tableLayout": "fixed"
-   },
-   "usage": "作业型列表页：全宽表格 + 行内操作"
-  },
-  {
-   "id": "c-2",
-   "name": "现场扫码取样",
-   "type": "ScanBar",
-   "category": "pda",
-   "states": [
-    "default",
-    "scanning",
-    "success",
-    "fail"
-   ],
-   "usage": "现场首选入口，手输为兜底"
-  }
- ],
+ "components": [],
  "annotations": [],
  "openQuestions": [
   {
