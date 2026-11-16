@@ -157,11 +157,10 @@
 3. 提交信息不写「已改 X」，写「`grep X` 无输出」。
 
 **判据**
-这一类没法靠 `check_analysis` 抓（它读 md 判形，不判"两份副本是否一致"），只能靠命令：
+这一类没法靠 `check_analysis` 抓（它读 md 判形，不判"两份副本是否一致"），只能靠命令。**注意范围要限定在活文件**——本案例正文自己就引用着这两个错串，`grep .` 必然命中自己：
 ```bash
-grep -rn "export\.p1"           .   # 必须无输出
-grep -rn "confirmations\.A2"    .   # 必须无输出（"旧称 A2"这种说明文字除外）
-grep -c "name: iiot-" */SKILL.md    # 每份 1 行
+grep -rn "export\.p1\|confirmations\.A2" 0*/SKILL.md shared/bin shared/schemas examples   # 必须无输出
+grep -c "name: iiot-" */SKILL.md                                                         # 每份 1 行
 ```
 造红方式：把 `export.p1` 写回任意一份 SKILL.md，第一条命令必须出结果。**说不出 grep 命令的那次改动，等于没验收。**
 
