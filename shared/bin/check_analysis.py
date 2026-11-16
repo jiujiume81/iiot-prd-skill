@@ -13,9 +13,9 @@
 
 退出码：0 = 放行，1 = 拦截（有 ERROR），2 = 用法错误。
 
---stage 的分工（24 + 18 + 6 = 48；原 mfg 46 条 + A-35 + A-36）：
+--stage 的分工（24 + 19 + 6 = 49；原 mfg 46 条 + A-35 + A-36 + A-67）：
   stage 1 = A-00 / A-01~06 / A-10~14 / A-20~26 / A-24b / A-25b~e        （24 条）
-  stage 2 = A-30~34 / A-35 / A-36 / A-40~44 / A-50~54                （18 条）
+  stage 2 = A-30~34 / A-35 / A-36 / A-40~44 / A-50~54 / A-67          （19 条）
   跨阶段  = A-60 / A-60b / A-61 / A-62 / A-63 / A-64                   （6 条，两段都跑）
   A-1x 是小节族（按文件查必需二级标题），不计入 46，但同样按 stage 过滤。
 
@@ -43,8 +43,15 @@ TEMPLATES = os.path.join(SUITE, "assets", "templates")
 CROSS_STAGE = {"A-60", "A-60b", "A-61", "A-62", "A-63", "A-64"}
 
 # A-63 越界词表：stage 1 不许碰原型层；stage 2 已落到契约，proto.json / capabilities 是合法产物
-# 语义：02 可以提「页面骨架」，不许提「页面怎么画」。表里只放键名，不放业务词
-# （放「抽屉/弹框」这类中文会把正常讨论全误杀）。
+# 语义：02 可以提「页面骨架」，不许提「页面怎么画」。
+# 表里只放**结构键名**，一个中文词都不许加。三条理由（2026-11-16 裁定，别再动摇）：
+#   1. 中文「组件树」在 02 的产物里绝大多数是**正确写法**——「组件树与交互由第 3 段补」
+#      正是我们想让 02 说的话。加进去等于惩罚正确行为，人会换个说法绕过去，判据形同虚设。
+#   2. A-63 判的是「有没有把渲染层**结构**写进来」，不是「有没有**提到**渲染层的词」。
+#      结构可判（键名 / JSON 片段），词不可判。
+#   3. 反例可证：写「页面组件树与交互由第 3 段补」→ 必须放行；
+#      写「componentTree 按状态拆三块」→ 必须红。加中文词会同时杀前一句。
+# 见 shared/references/09-pitfalls.md 案例 3（判据能验形，验不了义）。
 OUT_OF_SCOPE = {
     1: ["componentTree", "pages[]", "capabilities[]", "proto.json"],
     2: ["componentTree", "interactions", "ui.kind", "pages[].prd"],
@@ -1352,6 +1359,7 @@ def check(d, stage=0):
     # 这条挡不住「改了内容」（那是 hash 的活），专挡「先画完原型再回头补分析文档」。
     if stage in (0, 2):
         check_handoff_time(d, gate)
+        check_semantic_only(d, gate)
 
     # 未解决待确认项（M4 存在即判，两段都会跑到）
     for q in (gate.get("openQuestions") or []):
@@ -1359,6 +1367,66 @@ def check(d, stage=0):
             add(E, "A-24", "openQuestions 的「%s」还开着，M4 已经开写：确认前必须 resolved 或 assumed"
                 % q.get("id"))
 
+
+# ---------------------------------------------------------------- A-67 语义半边纯净度
+# 02 只许写语义半边，渲染半边（组件树/交互/页面 PRD/命令承载形式）是 03 的活。
+# 用白名单不用黑名单：黑名单只能拦你想得到的键，03 以后加 chartHints / annotationAnchors，
+# 02 就可能跟着写进去。白名单把「02 能写什么」变成封闭集合，扩集要改常量、写理由——摩擦是故意的。
+#
+# 注意：实际契约的键名与 ARCH 里的叫法不同（ARCH 写 stateMachine / businessRules，
+# 真实契约是 stateMachines / guards），所以白名单按**真实契约**列，两个旧名作兼容别名。
+A67_ALLOWED_TOP = {
+    # 骨架
+    "schemaVersion", "product", "meta", "modules",
+    # 语义本色
+    "actors", "requirements", "capabilities", "stateMachines", "stateMachine",
+    "guards", "businessRules", "decisions", "fieldCatalog", "dataModel", "dataSources",
+    # 页面骨架（不含结构）
+    "pages", "slices",
+    # 判据要用的登记位
+    "components", "annotations", "openQuestions",
+}
+# contract.owns 是语义（哪一页负责哪条命令、全局唯一），不是渲染——03 靠它决定按钮画在哪个页面。
+# 它必须由 02 定，否则 L2-21/L2-91 在 03 那边无从判。
+A67_ALLOWED_PAGE = {"id", "moduleId", "target", "route", "title", "layout", "entity",
+                    "listRole", "contract"}
+A67_FORBIDDEN_PAGE = ("componentTree", "interactions", "prd")
+
+
+def check_semantic_only(d, gate):
+    """A-67：02 交出的 proto 不许含渲染半边。只在 --stage 2（与 all）跑。"""
+    proto = gate.get("protoFile") or ""
+    if not proto:
+        found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
+        proto = found[0] if len(found) == 1 else ""
+    if not (proto and os.path.isfile(os.path.join(d, proto))):
+        return
+    try:
+        doc = json.loads(read(os.path.join(d, proto)))
+    except ValueError as exc:
+        add(E, "A-67", "%s 不是合法 JSON：%s" % (proto, exc))
+        return
+
+    for k in doc:
+        if k not in A67_ALLOWED_TOP:
+            add(E, "A-67", "%s 顶层键 %s 不在 02 的白名单里：02 只交语义半边，"
+                           "渲染半边由 03 在同一个文件上追加" % (proto, k))
+
+    for i, pg in enumerate(doc.get("pages") or []):
+        if not isinstance(pg, dict):
+            continue
+        for k in pg:
+            if k in A67_FORBIDDEN_PAGE:
+                add(E, "A-67", "%s 写了渲染半边（pages[%d].%s）：这是第 3 段的活。"
+                               "02 只交语义半边；页面结构由 03 在同一个文件上追加" % (proto, i, k))
+            elif k not in A67_ALLOWED_PAGE:
+                add(E, "A-67", "%s 的 pages[%d] 出现 %s：02 的页面项只允许 %s"
+                    % (proto, i, k, "/".join(sorted(A67_ALLOWED_PAGE))))
+
+    for c in (doc.get("capabilities") or []):
+        if isinstance(c, dict) and "ui" in c:
+            add(E, "A-67", "%s 的命令 %s 写了 ui（承载形式）：按钮弹框还是抽屉是 03 的决策"
+                % (proto, c.get("id") or "(无 id)"))
 
 def check_handoff_time(d, gate):
     """A-36（移植自 check_gate 的 G-10）：产物先写完、确认时间后补 = 事后补签。
@@ -1647,8 +1715,8 @@ def main(argv):
     errors = [i for i in issues if i[0] == E]
     warns = [i for i in issues if i[0] == W]
     if "--quiet" not in argv:
-        scope = {0: "全量 48 条", 1: "第 1 段 24 条 + 跨阶段 6 条",
-                 2: "第 2 段 18 条 + 跨阶段 6 条"}[stage]
+        scope = {0: "全量 49 条", 1: "第 1 段 24 条 + 跨阶段 6 条",
+                 2: "第 2 段 19 条 + 跨阶段 6 条"}[stage]
         print("分析校验：%s（%s）" % (d, scope))
         print("-" * 72)
         for level, code, msg in issues:

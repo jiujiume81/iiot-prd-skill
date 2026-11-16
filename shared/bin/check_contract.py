@@ -42,6 +42,8 @@ SKIP_IN_REQ = {
     "L2-97",   # 主档字段没有渲染位引用
     # 以下 3 条是 02 出口实测补的：页面层配置，02 只给 pages 骨架时结构上不可能满足。
     # L2-49 直接查 componentTree 里的 BigAction，不补进本集就永远红。
+    # 【别把它们移出去】移出去的第一步一定是「02 出口先放行，等 03 再补」——
+    # 但它们判的是页面形态，03 还没开始画，任何放行都是假绿。
     "L2-07",   # 页面四态（default/loading/empty/error）——03 画页面时才定
     "L2-48",   # PDA onlineOnly / offline 策略——03 定页面形态时配
     "L2-49",   # PDA 必须有 BigAction——依赖 componentTree

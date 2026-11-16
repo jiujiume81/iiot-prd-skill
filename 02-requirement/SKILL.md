@@ -34,9 +34,9 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 
 | 项 | 内容 |
 |---|---|
-| **入口读什么** | `M1-problem.md`（引用不重抄）、`M2-roles.md`、`M3-scenarios.md`、`_state.json` 的 `stages["1"].export`（`p0` / `p1` / `roles` / `openQuestions`）；输入是 Demo 或旧系统时另读 `05-demo-reverse` |
+| **入口读什么** | `M1-problem.md`（引用不重抄）、`M2-roles.md`、`M3-scenarios.md`、`_state.json` 的 `stages["1"].export`（`p0` / `roles` / `openQuestions`）；P1 清单不从这里拿，直接读 M3 的优先级列；输入是 Demo 或旧系统时另读 `05-demo-reverse` |
 | **出口写什么** | `M4-flows.md`、`M5-exceptions.md`、`M6-review.md`、`{产品}.proto.json` 的**需求半边**、`slices.json`、`_state.json` 的 `stages["2"]` |
-| **卡点** | ① A2 评审签署（WARN）；② `check_analysis --stage 2` 全绿；③ `check_contract --half req` 全绿。**三个都过才算交付** |
+| **卡点** | ① M6 评审签署（WARN，旧称 A2）；② `check_analysis --stage 2` 全绿；③ `check_contract --half req` 全绿。**三个都过才算交付** |
 | **下游拿它干什么** | 03 只读 `{产品}.proto.json`。它看不到 M4/M5/M6 的推理过程，所以需求半边里每个元素都带 `srcRef` 回指来源，03 有疑问时按回指找人，不许就地改 |
 
 ### 四步
@@ -45,7 +45,7 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 |---|---|---|---|
 | **S4** | 主流程、分支、泳道、状态机（每行写成 `X → Y`，带 `F-编号`）、断点、**P1 未上流程专节** | `M4-flows.md` | — |
 | **S5** | 异常 12 类（软件 8 + 外设硬件 / 追溯断链 / 标准版本 / 工艺配方）、影响量化、降级四件套、补数口径 | `M5-exceptions.md` | — |
-| **S6** | 四角色各 ≥10 问（研发 / 测试 / 业务 / **现场使用者**）、风险恰 5 条、结论二选一 | `M6-review.md` | A2 签署 |
+| **S6** | 四角色各 ≥10 问（研发 / 测试 / 业务 / **现场使用者**）、风险恰 5 条、结论二选一 | `M6-review.md` | M6 签署 |
 | **S7** | 落契约：EARS、命令矩阵、字段主档、数据源、业务规则、决策项、切片 | `{产品}.proto.json` + `slices.json` | `--half req` 绿 |
 
 ### 命令
@@ -54,7 +54,7 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 # 进来先看状态
 python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --status --stage 2
 
-# 本段判据（16 条 + 6 条跨阶段）
+# 本段判据（19 条 + 6 条跨阶段）
 python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage 2
 
 # 契约需求半边（10 条页面/渲染向判据跳过，其余 90 多条照跑；跳了哪几条会打印出来）
@@ -112,7 +112,7 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 
 判据 `A-35`（本段新增）：从 `M3` 场景表的 P1 行逐条找下落，**进流程或进后置清单，找不到就红**。P1 清单不另存一份——`M3` 的优先级列就是唯一源，复制一份到 `export` 里必然漂。
 
-### 判据索引（18 条本段）
+### 判据索引（19 条本段）
 
 | 组 | 编号 | 管什么 |
 |---|---|---|
@@ -121,6 +121,7 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 | M6 | `A-50`、`A-50b`、`A-51`~`A-54` | 四角色 ≥10 问、疑问句、风险恰 5 条、结论二选一 |
 | 本段新增 | `A-35` | M3 的 P1 行逐条有下落（进流程 / 进后置清单） |
 | 本段新增 | `A-36` | 落契约不许早于评审签署：proto 的 mtime ≥ `confirmations.M6.at`（旧格式里叫 A2）且 ≥ `M6-review.md` 的 mtime |
+| 本段新增 | `A-67` | **语义半边纯净度**：proto 顶层键与 `pages[]` 项走白名单，出现 `componentTree` / `interactions` / `prd` / `capabilities[].ui` / `nav` / `skinTokens` 即 ERROR（渲染半边属 03） |
 
 ## 四、references 索引
 
@@ -133,7 +134,7 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 | `references/02-ear-spec.md` | 写 `requirements[]` 时；★ EARS 六字段逐字段、五句式映射、常见写错五类 |
 | `references/05-demo-reverse.md` | 输入是 Demo／旧系统时；从分支抽规则、从状态变化抽状态机 |
 | `$SUITE/shared/references/07-domain-map.md` | 写 M4 交接点表时；17 个断点里哪些会发生在本段 |
-| `$SUITE/shared/references/talk-to-user.md` | 写 A2 评审汇报、A3 分批交付汇报时；三段汇报的大白话模板与术语对照 |
+| `$SUITE/shared/references/talk-to-user.md` | 写 M6 评审汇报、切片确认汇报时；三段汇报的大白话模板与术语对照 |
 | `$SUITE/shared/references/09-pitfalls.md` | 每步收尾前；只读标了 `stage: 2` 的那些条 |
 | `$SUITE/shared/references/00-method-map.md` | 需要对齐步骤编号时；S1~S8 与旧六步、旧七步的对照 |
 | `$SUITE/shared/schemas/proto.schema.json` | 落契约前；字段名以 schema 为准，不凭记忆 |
@@ -149,7 +150,18 @@ python3 $SUITE/shared/bin/check_contract.py --plan analysis/<产品>/slices.json
 
 1. 状态变化写成「提交后状态更新」——空话，`A-30` 直接红。要写成「待取样 → 已取样」。
 2. 评审写成「建议加强权限校验」——含"建议/优化/提升/加强"且没有问号，`A-52` 直接红。
-3. 契约里出现 `componentTree` 或 `pages[].prd`——越界，`A-63` 红。本段只给页面骨架。
+3. 六份 md 里写出 `componentTree`、`interactions`、`ui.kind`、`pages[].prd`——`A-63` 红（**它只扫 md，不扫 proto**）。
+4. proto 里替 03 写页面结构——`A-67` 红（顶层键与 `pages[]` 项走白名单）。这两条各管一头：`A-63` 管文档措辞，`A-67` 管契约结构，谁也替不了谁。
+
+**`A-63` 的边界（别照着错的用例去扩词表）**：
+
+```
+反例（应放行）：M4 写「页面组件树与交互由第 3 段补」        → ERROR=0
+正例（应红）：  M4 写「componentTree 按状态拆三块」          → A-63 ERROR
+说明：判据只认结构键名。中文提到渲染层是正常交接，不判。
+```
+
+判据该判的是**有没有把渲染层结构写进来**，不是**有没有提到渲染层的词**。词表里每加一个中文词，就得能举出一个「正确但会被误伤」的句子——举不出来，就别加。完整案例见 `$SUITE/shared/references/09-pitfalls.md` 案例 3。
 
 **交接话术**（逐字念）：
 
