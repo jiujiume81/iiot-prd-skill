@@ -21,7 +21,7 @@
 | M6 | `A-50`、`A-50b`、`A-51`~`A-54` | 四角色 ≥10 问、疑问句、风险恰 5 条、结论二选一 |
 | 跨段 | `A-60`、`A-60b`、`A-61`、`A-62`、`A-63`、`A-64` | 两段都跑：进度真伪、分步痕迹、含糊词、越界、空话 |
 | 反补签 | `A-36` | `{产品}.proto.json` 的写入时间早于 M6 确认时间、或早于 `M6-review.md` = 事后补签（移植自旧 `check_gate` 的 `G-10`） |
-| 纯净度 | `A-67` | 先判内容（有没有渲染键），再判出处（`sealed.protoHash`）：无键不报；有键无 sealed → ERROR；hash 不等 → WARN；hash 相等却含键 → ERROR（sealed 不可信） |
+| 纯净度 | `A-67` | 先判内容再判出处：无键不报；无 sealed → ERROR；sealed 但 md 变了 → ERROR（聚合一条）；hash 不等且 md 未变 → WARN；hash 相等 → ERROR。签收只在「契约与 md 都没动过」时有效 |
 | 签收过期 | `A-68` | 签收后 M4/M5/M6 又变 → WARN「契约需重出并重签」，与 A-67 共用同一个 `sealed` |
 
 `A-63` 的越界词表在这一段**换过表**：`proto.json` / `capabilities[]` 是合法产物，只禁 `componentTree` / `pages[]`。

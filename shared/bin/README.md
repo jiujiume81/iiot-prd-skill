@@ -8,7 +8,7 @@
 | 段 | 脚本 | 用法 | 什么时候跑 |
 |---|---|---|---|
 | 01 业务分析 | `check_analysis.py` | `--init <目录> --product "..." --stage 1` / `--status` / `--stage 1` / `--hash` | 起骨架、每次进来、出口 |
-| 02 需求分析 | `check_analysis.py` | `--stage 2` / `--stage 2 --seal` / `--stage all` | 出口；`--seal` 全绿才签收并冻结 protoHash + M4/M5/M6 指纹 |
+| 02 需求分析 | `check_analysis.py` | `--stage 2` / `--stage 2 --seal` / `--stage all` | 出口；`--seal` 全绿才签收并冻结 protoHash + M4/M5/M6 指纹；`--verbose` 展开 A-67 的逐处清单 |
 | 02 需求分析 | `check_contract.py` | `--half req <proto>` / `--plan <slices.json>` | 契约需求半边、切片计划 |
 | 02 需求分析 | `build_prd.py` | `--proto <proto> --out <PRD.md>`（第 1~6 章有内容） | 给业务方签字的可读件 |
 | 03 原型设计 | `check_contract.py` | `<proto>`（不带 `--half`） | 契约成立（全场） |

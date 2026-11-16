@@ -124,7 +124,7 @@ python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage 2 --seal
 | M6 | `A-50`、`A-50b`、`A-51`~`A-54` | 四角色 ≥10 问、疑问句、风险恰 5 条、结论二选一 |
 | 本段新增 | `A-35` | M3 的 P1 行逐条有下落（进流程 / 进后置清单） |
 | 本段新增 | `A-36` | 落契约不许早于评审签署：proto 的 mtime ≥ `confirmations.M6.at`（旧格式里叫 A2）且 ≥ `M6-review.md` 的 mtime |
-| 本段新增 | `A-67` | **语义半边纯净度**：proto 顶层键、`pages[]`、`contract`、`capabilities[]` 走白名单；`modules[].pageGroups`、`ui`、`componentTree` 等渲染键。**先判内容再判出处**：无渲染键不报；有键但没 `sealed` → ERROR；有 `sealed` 且 hash 不等 → WARN（03 追加的就是这类）；hash 相等却仍含键 → ERROR（sealed 不可信） |
+| 本段新增 | `A-67` | **语义半边纯净度**：白名单管顶层键 / `pages[]` / `contract` / `capabilities[]`。五行判定：无键不报；无 `sealed` → ERROR；**`sealed` 但 M4/M5/M6 变了 → ERROR（聚合一条，签收失效）**；`sealed` 且 hash 不等、md 未变 → WARN（03 追加的就是这类）；hash 相等却含键 → ERROR。`--seal` 时一律不降级 |
 | 本段新增 | `A-68` | 签收后 M4/M5/M6 又被改过 → WARN「契约需重出并重签」。和 `A-67` 共用同一个 `sealed` 快照：**判据守的时点只能有一个开关** |
 
 ## 四、references 索引
@@ -158,6 +158,7 @@ python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage 2 --seal
 4. proto 里替 03 写页面结构——`A-67` 红（顶层键与 `pages[]` 项走白名单）。这两条各管一头：`A-63` 管文档措辞，`A-67` 管契约结构，谁也替不了谁。
 5. **`A-67` 的时点基准是 `--seal`**。签收那一刻契约是干净的；03 之后追加渲染键只会让它变 WARN，不会变红。要恢复严格判定：清干净后重签（`--stage 2 --seal`）。
 6. **交付 02 必须签收**：`--stage 2 --seal` 全绿才落盘，有 ERROR 会被拒绝——**能带病签收的签收等于没有签收**。
+7. **回改需求时，契约要重出，不要就地改**：从语义骨架重新生成，天然不带渲染键。在含渲染键的文件上改，就得手工删二十几个键，没人会做对——这也是 `A-67` 那条聚合 ERROR 想让你别走的路。
 
 **`A-63` 的边界（别照着错的用例去扩词表）**：
 

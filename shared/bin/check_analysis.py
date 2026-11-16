@@ -38,6 +38,11 @@ E, W = "ERROR", "WARN"
 OK = "OK"
 issues = []
 
+# --seal 时 A-67 走严格模式：签收动作本身不允许把渲染键降级成 WARN。
+STRICT = False
+# --verbose 时把聚合掉的逐处清单放这里，默认可不打印（23 条红说的是同一件事）
+VERBOSE_HITS = []
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUITE = os.environ.get("IIOT_SUITE_ROOT") or os.path.dirname(HERE)
 TEMPLATES = os.path.join(SUITE, "assets", "templates")
@@ -1433,9 +1438,14 @@ def check_semantic_only(d, gate):
 
         无渲染键                     → 不报（干净，与出处无关）
         有渲染键 + 无 sealed                          → ERROR：02 从没交过一份纯净契约
-        有渲染键 + sealed 且 hash 不等                → WARN：签收后文件被改过（03 追加的就是这类）
-        有渲染键 + sealed 且 hash 相等                → ERROR：签收那版就含渲染键，sealed 不可信
-        （sealed 由 --seal 写入：全 A 系绿了才落盘，带病签收被拒绝）
+        有渲染键 + sealed 但 M4/M5/M6 变了            → ERROR（**聚合一条**）：签收已失效，该重做
+        有渲染键 + sealed 且 hash 不等、md 未变        → WARN：签收后文件被改过（03 追加的就是这类）
+        有渲染键 + sealed 且 hash 相等、md 未变        → ERROR：签收那版就含渲染键，sealed 不可信
+        --seal 时一律不降级（STRICT）：签收前契约必须干净
+
+        签收只在「契约和 md 都没动过」时有效。md 一改，旧签收失效——
+        否则会与 A-68 形成"双 WARN"，而双 WARN 在流程里就是静默放行。
+        md 变了这一支聚合成一条：判据的条数应该等于用户要做的事的数量，不是被检查的键的数量。
     """
     proto = gate.get("protoFile") or ""
     if not proto:
@@ -1514,18 +1524,66 @@ def check_semantic_only(d, gate):
     cur = _proto_sha16(ppath)
     sealed = ((gate.get("stages") or {}).get("2") or {}).get("sealed") or {}
     sh = sealed.get("protoHash") or ""
+    md_frozen = sealed.get("mdHashes") or {}
+    md_changed = [f for f, h in md_frozen.items()
+                  if h and artifact_hash(os.path.join(d, f)) != h]
+
     if not sh:
         for m in hits:
             add(E, "A-67", m + "（02 还没签收过一份纯净契约：先用 --stage 2 --seal 签收）")
-    elif sh != cur:
+        return
+
+    if md_changed:
+        # 签收只在「契约和 md 都没动过」时有效。md 一改，旧签收失效，
+        # 含渲染键就不再是"03 追加的"，而是"该重做了"。
+        # 但这件事只有一件，所以聚合成一条——判据的条数应该等于用户要做的事的数量，
+        # 不是被检查的键的数量（满配契约会一次报 20 多条，全是同一件事）。
+        def cat_of(m):
+            if ".prd" in m:
+                return "pages[].prd"
+            if "componentTree" in m:
+                return "componentTree"
+            if "interactions" in m:
+                return "interactions"
+            if "pageGroups" in m:
+                return "pageGroups"
+            if "写了 ui" in m or "capabilities" in m and "ui" in m:
+                return "ui"
+            if "components" in m or "annotations" in m:
+                return "components/annotations"
+            if "顶层键" in m:
+                return "顶层键"
+            return "其他"
+        cats, order = {}, []
         for m in hits:
-            add(W, "A-67", m + "（签收后文件被改过：%s → %s。03 追加渲染键就是这一类；"
-                               "若这是你自己回改契约，清干净后重签 --stage 2 --seal）" % (sh[:8], cur[:8]))
-    else:
+            k = cat_of(m)
+            if k not in cats:
+                cats[k] = 0
+                order.append(k)
+            cats[k] += 1
+        detail = " / ".join("%s×%d" % (k, cats[k]) for k in order)
+        VERBOSE_HITS.extend(hits)
+        add(E, "A-67", "%s 契约在签收后被改过，且含 %d 处渲染键（%s）：签收已失效。"
+                       "先清掉渲染键 → 重出契约（--stage 2）→ 重签（--stage 2 --seal）。"
+                       "逐处清单见 --verbose。"
+            % (proto, len(hits), detail or "见 --verbose"))
+        return
+
+    if STRICT:
+        for m in hits:
+            add(E, "A-67", m + "（签收模式：签收前契约必须干净，不允许带渲染键）")
+        return
+
+    if sh == cur:
         # 理论上不可能：--seal 拒绝带病签收，所以"签收那版就含渲染键"意味着 sealed 被手改
         for m in hits:
             add(E, "A-67", m + "（当前契约与签收指纹一致却含渲染键：sealed 记录不可信，"
                                "清干净后重签）")
+        return
+
+    for m in hits:
+        add(W, "A-67", m + "（签收后文件被改过：%s → %s。03 追加渲染键就是这一类；"
+                           "若这是你自己回改契约，清干净后重签 --stage 2 --seal）" % (sh[:8], cur[:8]))
 
 
 def _proto_sha16(path):
@@ -1553,8 +1611,9 @@ def check_stage3_stale(d, gate):
         if cur and h and cur != h:
             changed.append(f)
     if changed:
-        add(W, "A-68", "第 2 段产物在签收后被改过（%s）：契约需重出并重签 —— 跑 "
-                       "--stage 2 --seal。在那之前 A-67 对渲染键只报 WARN，不构成闸门"
+        add(W, "A-68", "第 2 段产物在签收后被改过（%s）：契约需重出并重签 —— "
+                       "清掉渲染键 → --stage 2 重出 → --stage 2 --seal 重签。"
+                       "签收已失效，A-67 会把残留的渲染键按 ERROR 处理"
             % "、".join(changed))
 
 
@@ -1866,6 +1925,10 @@ def main(argv):
         print("目录不存在：%s" % d)
         return 2
 
+    global STRICT
+    if "--seal" in argv:
+        STRICT = True
+
     if "--status" in argv:
         return status(d)
     if "--hash" in argv:
@@ -1875,6 +1938,11 @@ def main(argv):
         return 0 if state else 2
 
     check(d, stage)
+    if "--verbose" in argv and VERBOSE_HITS:
+        print("逐处清单（%d 条，默认聚合为一条；--verbose 才展开）：" % len(VERBOSE_HITS))
+        for m in VERBOSE_HITS:
+            print("  ‣ " + m)
+        print("-" * 72)
     errors = [i for i in issues if i[0] == E]
     warns = [i for i in issues if i[0] == W]
     if "--quiet" not in argv:
