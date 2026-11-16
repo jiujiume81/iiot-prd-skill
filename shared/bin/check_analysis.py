@@ -1529,6 +1529,10 @@ def check_semantic_only(d, gate):
                   if h and artifact_hash(os.path.join(d, f)) != h]
 
     if not sh:
+        # 【有意逐键，不是漏改】未签收时每个渲染键都是一处独立的越界，用户要逐个删，
+        # 所以逐键报；而 md_changed 那一支报的是"契约整体过期"，是一件事，所以那边聚合成一条。
+        # 两个分支粒度不同是有意的：条数应该等于用户要做的事的数量。
+        # 下一轮若要统一粒度，先回答"未签收时用户要做几件事"——别直接当 bug 改掉。
         for m in hits:
             add(E, "A-67", m + "（02 还没签收过一份纯净契约：先用 --stage 2 --seal 签收）")
         return
