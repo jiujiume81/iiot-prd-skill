@@ -21,8 +21,8 @@
 | M6 | `A-50`、`A-50b`、`A-51`~`A-54` | 四角色 ≥10 问、疑问句、风险恰 5 条、结论二选一 |
 | 跨段 | `A-60`、`A-60b`、`A-61`、`A-62`、`A-63`、`A-64` | 两段都跑：进度真伪、分步痕迹、含糊词、越界、空话 |
 | 反补签 | `A-36` | `{产品}.proto.json` 的写入时间早于 M6 确认时间、或早于 `M6-review.md` = 事后补签（移植自旧 `check_gate` 的 `G-10`） |
-| 纯净度 | `A-67` | proto 顶层键、`pages[]`、`contract`、`capabilities[]` 走白名单；渲染半边（组件树/交互/页面 PRD/`ui`/`pageGroups`）出现即红。**`stages["3"]` 已 done 时降 WARN**（那时渲染键应来自 03） |
-| 失效 | `A-68` | 03 标 done 后 02 的产物又变 → WARN「第 3 段需重做」，提示把 `stages["3"].status` 置回 pending |
+| 纯净度 | `A-67` | 白名单管顶层键 / `pages[]` / `contract` / `capabilities[]`。判定 = **内容有没有渲染键 × 这份内容是不是 02 交的那版**：无键不报；有键且与出口一致（或无登记）→ ERROR；有键但出口后被改 → WARN |
+| 容器过期 | `A-68` | 有 03 构建的容器，但 `prd-source` 指纹 ≠ 当前契约 → WARN「改了契约要重出容器」 |
 
 `A-63` 的越界词表在这一段**换过表**：`proto.json` / `capabilities[]` 是合法产物，只禁 `componentTree` / `pages[]`。
 

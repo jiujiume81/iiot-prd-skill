@@ -385,16 +385,16 @@ def _roles(d):
 def derive(state, d):
     """把 steps 汇总成 stages，并导出 01→02 的机读交接块。纯派生物，不写盘。
 
-    例外：stages["3"].status 不由 steps 推（第 3 段没有对应的 M 文件），它由人或 03 显式写。
-    只有它等于 done 时才认定「03 已完工」——默认 pending，宁可误报不静默放行。
+    stages 只建 1 和 2 —— 第 3 段没有对应的 M 文件，硬给它一个 status 只会得到一个
+    永远算不出真值的字段（原来那个恒 pending 就害过人：照它写 if 判断，等于没写）。
+    03 的状态一律由产物推断，见 status() 与 check_stage3_stale()。
+    proto 是 02 的出口产物，指纹记在 stages["2"].artifacts 里，不挂在 03 名下。
     """
     steps = state.get("steps") or []
-    prev3 = ((state.get("stages") or {}).get("3") or {})
-    p3status = (prev3.get("status") or "pending")
-    upstream = (prev3.get("upstream") or {})
-    stage2_files = [s["file"] for s in steps if s.get("stage") == 2]
+    prev2 = ((state.get("stages") or {}).get("2") or {})
+    clean_hash = prev2.get("cleanHash")      # 只在 02 产物"干净通过"时刷新，derive 不覆盖
     stages = {}
-    for n in (1, 2, 3):
+    for n in (1, 2):
         mine = [s for s in steps if s.get("stage") == n]
         st = [s.get("status") for s in mine]
         if mine and all(x == "done" for x in st):
@@ -404,23 +404,19 @@ def derive(state, d):
         else:
             status = "pending"
         stages[str(n)] = {
-            "status": p3status if n == 3 else status,
+            "status": status,
             "artifacts": {s["file"]: artifact_hash(os.path.join(d, s["file"])) for s in mine},
         }
-    # stage 3 的产物是 proto 与容器，不在 M 文件里
     proto = state.get("protoFile") or ""
     if not proto:
         found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
         if len(found) == 1:
             proto = found[0]
             state["protoFile"] = proto
-    stages["3"]["artifacts"] = {proto: artifact_hash(os.path.join(d, proto))} if proto else {}
-    # 03 标 done 的那一刻，把当时的 M4/M5/M6 指纹冻结成 upstream 快照。
-    # 之后 02 的产物一变，A-68 就能指出「03 需要重做」——否则「03 已完成」会永远成立。
-    if p3status == "done":
-        if not upstream:
-            upstream = {f: artifact_hash(os.path.join(d, f)) for f in stage2_files}
-        stages["3"]["upstream"] = upstream
+    if proto:
+        stages["2"]["artifacts"][proto] = artifact_hash(os.path.join(d, proto))
+    if clean_hash:
+        stages["2"]["cleanHash"] = clean_hash
     # 只导三件。P1 不进来：它已经在 M3 的优先级列里，再复制一份进 export 就是两份事实，
     # M3 改一处、export 忘一处必漂（A-35 直接从 M3 的 P1 行找下落）。
     stages["1"]["export"] = {"p0": _scene_ids_by_priority(d, "P0"),
@@ -431,8 +427,9 @@ def derive(state, d):
                                  "artifacts": {s["file"]: artifact_hash(os.path.join(d, s["file"]))
                                                for s in steps if s.get("stage") == 2}}
     state["stages"] = stages
-    # 当前段：第一个没 done 的段
-    cur_stage = next((n for n in (1, 2, 3) if stages[str(n)]["status"] != "done"), 3)
+    state["protoFile"] = proto
+    # 当前段：第一个没 done 的段；1、2 都 done 且没有容器产物时算第 3 段
+    cur_stage = next((n for n in (1, 2) if stages[str(n)]["status"] != "done"), 3)
     state["stage"] = cur_stage
     nxt = next((s for s in steps if s.get("status") != "done"), None)
     state["current"] = {"stage": cur_stage,
@@ -1420,38 +1417,37 @@ MUST_BE_EMPTY = {"components", "annotations"}
 def check_semantic_only(d, gate):
     """A-67：02 交出的 proto 不许含渲染半边。
 
-    时点：本判据判的是「02 交出的东西」，读的却是「文件当前内容」，两者只在 02 出口那一刻重合。
-    所以当 stages["3"].status == "done"（03 已完工）时，文件里的渲染键应来自 03，降 WARN 并说清楚；
-    stages["3"] 缺失或不是 done 时一律 ERROR —— 默认从严，宁可误报也不静默放行。
+    判定只有两维：**内容里有没有渲染键** × **这份内容是不是 02 交的那一版**。
+    不问"谁干的"——同一个文件会被 02 和 03 先后写，出处本来不可知；问出处就会得到
+    一个可以被"03 构建过"洗白的判据（那样 02 越界写完让 03 build 一次就过关了）。
+
+        无渲染键                     → 不报（干净，与出处无关）
+        有渲染键 + 与 cleanHash 一致  → ERROR：02 交出来的就是这版，越界确实发生在出口
+        有渲染键 + 无 cleanHash      → ERROR：宁可误报（新项目常态）
+        有渲染键 + 与 cleanHash 不等  → WARN：文件在 02 之后被改过，可能是 03 加的
     """
-    stages = gate.get("stages") or {}
-    done3 = (stages.get("3") or {}).get("status") == "done"
     proto = gate.get("protoFile") or ""
     if not proto:
         found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
         proto = found[0] if len(found) == 1 else ""
-    if not (proto and os.path.isfile(os.path.join(d, proto))):
+    ppath = os.path.join(d, proto) if proto else ""
+    if not (proto and os.path.isfile(ppath)):
         return
     try:
-        doc = json.loads(read(os.path.join(d, proto)))
+        doc = json.loads(read(ppath))
     except ValueError as exc:
         add(E, "A-67", "%s 不是合法 JSON：%s" % (proto, exc))
         return
 
-    def emit(msg):
-        if done3:
-            add(W, "A-67", msg + "（第 3 段已标 done：本次不拦。要复核 02 的纯净度，"
-                                 "请对 02 出口时的副本跑）")
-        else:
-            add(E, "A-67", msg)
+    hits = []
 
     # ① 顶层键
     for k in doc:
         if k in TOP_FORBIDDEN:
-            emit("%s 写了容器级键 %s：这是第 3 段的活，02 只交语义半边" % (proto, k))
+            hits.append("%s 写了容器级键 %s：这是第 3 段的活，02 只交语义半边" % (proto, k))
         elif k not in TOP_ALLOWED:
-            emit("%s 顶层键 %s 不在 02 的白名单里（schema 只有 %d 个键）："
-                 "渲染半边由 03 在同一个文件上追加" % (proto, k, len(TOP_ALLOWED)))
+            hits.append("%s 顶层键 %s 不在 02 的白名单里（schema 只有 %d 个键）："
+                        "渲染半边由 03 在同一个文件上追加" % (proto, k, len(TOP_ALLOWED)))
 
     # ② 页面项
     for i, pg in enumerate(doc.get("pages") or []):
@@ -1459,25 +1455,25 @@ def check_semantic_only(d, gate):
             continue
         for k in pg:
             if k in PAGE_FORBIDDEN:
-                emit("%s 写了渲染半边（pages[%d].%s）：这是第 3 段的活。"
-                     "02 只交语义半边；页面结构由 03 在同一个文件上追加" % (proto, i, k))
+                hits.append("%s 写了渲染半边（pages[%d].%s）：这是第 3 段的活。"
+                            "02 只交语义半边；页面结构由 03 在同一个文件上追加" % (proto, i, k))
             elif k not in PAGE_ALLOWED:
-                emit("%s 的 pages[%d] 出现 %s：02 的页面项只允许 %s"
-                     % (proto, i, k, "/".join(sorted(PAGE_ALLOWED))))
+                hits.append("%s 的 pages[%d] 出现 %s：02 的页面项只允许 %s"
+                            % (proto, i, k, "/".join(sorted(PAGE_ALLOWED))))
         c = pg.get("contract")
         if isinstance(c, dict):
             for k in c:
                 if k not in CONTRACT_ALLOWED:
-                    emit("%s 的 pages[%d].contract 出现 %s：只允许 %s"
-                         % (proto, i, k, "/".join(sorted(CONTRACT_ALLOWED))))
+                    hits.append("%s 的 pages[%d].contract 出现 %s：只允许 %s"
+                                % (proto, i, k, "/".join(sorted(CONTRACT_ALLOWED))))
 
     # ③ modules：目录分组是 03 的活。02 手里只有页面骨架，写分组只能是猜，
     #    猜完 03 会当既定结构继承。要表达「这几页是一组」，用 pages[].parentId。
     #    （注：L2-74 不是空判据——它校验空壳组/跨模块挂载/同页两次，只是没有 pageGroups 时不遍历。）
     for i, m in enumerate(doc.get("modules") or []):
         if isinstance(m, dict) and "pageGroups" in m:
-            emit("%s 的 modules[%d] 写了 pageGroups（页面目录分组）：02 只给页面骨架，"
-                 "目录怎么组织是 03 按 parentId 归并出来的，不由 02 猜" % (proto, i))
+            hits.append("%s 的 modules[%d] 写了 pageGroups（页面目录分组）：02 只给页面骨架，"
+                        "目录怎么组织是 03 按 parentId 归并出来的，不由 02 猜" % (proto, i))
 
     # ④ 命令：承载形式是 03 的决策
     for c in (doc.get("capabilities") or []):
@@ -1485,43 +1481,77 @@ def check_semantic_only(d, gate):
             continue
         for k in c:
             if k in CAP_FORBIDDEN:
-                emit("%s 的命令 %s 写了 ui（承载形式）：按钮弹框还是抽屉是 03 的决策"
-                     % (proto, c.get("id") or "(无 id)"))
+                hits.append("%s 的命令 %s 写了 ui（承载形式）：按钮弹框还是抽屉是 03 的决策"
+                            % (proto, c.get("id") or "(无 id)"))
             elif k not in CAP_ALLOWED:
-                emit("%s 的命令 %s 出现 %s：只允许 %s"
-                     % (proto, c.get("id") or "(无 id)", k, "/".join(sorted(CAP_ALLOWED))))
+                hits.append("%s 的命令 %s 出现 %s：只允许 %s"
+                            % (proto, c.get("id") or "(无 id)", k, "/".join(sorted(CAP_ALLOWED))))
 
     # ⑤ 组件登记与标注：键必须在（L1-01 要），值必须空
     for k in MUST_BE_EMPTY:
         v = doc.get(k)
         if isinstance(v, list) and v:
-            emit("%s 的 %s 有 %d 条：组件登记与标注是第 3 段的活，02 交空数组"
-                 % (proto, k, len(v)))
+            hits.append("%s 的 %s 有 %d 条：组件登记与标注是第 3 段的活，02 交空数组"
+                        % (proto, k, len(v)))
+
+    cur = artifact_hash(ppath)
+    clean = ((gate.get("stages") or {}).get("2") or {}).get("cleanHash")
+
+    if not hits:
+        # 干净通过：记下"02 交的就是这一版"。这是本判据唯一的时点基准，
+        # 只在内容干净时刷新，所以它不会随文件被改而自己跟着变。
+        if clean != cur:
+            gate.setdefault("stages", {}).setdefault("2", {})["cleanHash"] = cur
+            _sync(os.path.join(d, STATE_FILE), gate)
+        return
+
+    if clean and clean != cur:
+        for m in hits:
+            add(W, "A-67", m + "（文件在 02 出口后被改过：%s → %s。若这是你自己回改契约，把渲染键删掉后"
+                               "重跑本段，登记会自动刷新；否则这些键可能来自第 3 段）" % (clean, cur))
+    else:
+        for m in hits:
+            add(E, "A-67", m)
+
+
+def _proto_sha16(path):
+    """与 check_parity/C-24 同一算法、同一长度（16 位）。别再造一套 12 位的。"""
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
 
 
 def check_stage3_stale(d, gate):
-    """A-68：03 已标 done 之后，02 的产物若再变，03 必须重做。WARN，不拦。
+    """A-68：存在 03 构建的容器，但它的 prd-source 指纹不是当前这份契约。WARN，不拦。
 
-    为什么需要它：A-67 在 03 done 后降 WARN，否则"回 02 改需求"会让用户看到 29 条假红。
-    但没有 A-68，这个 WARN 就永久成立——02 越界写渲染键也没人拦。
-    A-68 的作用是让"03 已完成"这个状态在 02 改动后自动失效：
-    看到它就把 stages["3"].status 置回 pending，A-67 立刻恢复 ERROR。
+    只把 html 当作"03 动过手"的**证据**，绝不用它当"02 没越界"的**豁免**——
+    后者会变成"02 写完树让 03 build 一次就过关"。判断越界只看 A-67 的内容×登记。
     """
-    st3 = (gate.get("stages") or {}).get("3") or {}
-    if st3.get("status") != "done":
+    proto = gate.get("protoFile") or ""
+    ppath = os.path.join(d, proto) if proto else ""
+    if not (proto and os.path.isfile(ppath)):
         return
-    upstream = st3.get("upstream") or {}
-    if not upstream:
-        add(W, "A-68", "第 3 段标了 done 但没有 upstream 快照：无法判断 02 是否已变，请重跑 --upgrade 重建")
+    cur = _proto_sha16(ppath)
+    seen = []
+    cands = []
+    if os.path.isdir(d):
+        cands += [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".html")]
+        dist = os.path.join(d, "dist")
+        if os.path.isdir(dist):
+            cands += [os.path.join(dist, f) for f in os.listdir(dist) if f.endswith(".html")]
+    for p in cands:
+        try:
+            head = open(p, encoding="utf-8", errors="ignore").read(3000)
+        except OSError:
+            continue
+        m = re.search(r'name="prd-source" content="sha256:([0-9a-f]{16})"', head)
+        if m:
+            seen.append((os.path.basename(p), m.group(1)))
+    if not seen:
         return
-    changed = []
-    for f, h in sorted(upstream.items()):
-        cur = artifact_hash(os.path.join(d, f))
-        if cur and h and cur != h:
-            changed.append(f)
-    if changed:
-        add(W, "A-68", "第 2 段产物已变（%s）：第 3 段需重做。把 stages[\"3\"].status 置回 pending "
-                       "后再跑本段，A-67 会恢复严格判定" % "、".join(changed))
+    if any(h == cur for _, h in seen):
+        return
+    add(W, "A-68", "第 3 段的容器产物是旧版（%s 的指纹 %s ≠ 当前契约 %s）：改了契约要重出容器"
+        % ("、".join(n for n, _ in seen[:3]), seen[0][1], cur))
 
 
 def check_handoff_time(d, gate):
@@ -1608,6 +1638,37 @@ def scenarios_p0(d):
 
 
 
+def _stage3_line(d, gate):
+    """第 3 段没有 M 文件，也就没有可推导的 status。这里不编一个假状态，
+    只把能看到的产物如实说出来：未构建 / 已构建（指纹一致） / 产物过期。"""
+    proto = gate.get("protoFile") or ""
+    ppath = os.path.join(d, proto) if proto else ""
+    if not (proto and os.path.isfile(ppath)):
+        return "契约还没有，第 3 段无从开始"
+    cur = _proto_sha16(ppath)
+    cands = []
+    if os.path.isdir(d):
+        cands += [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".html")]
+        dist = os.path.join(d, "dist")
+        if os.path.isdir(dist):
+            cands += [os.path.join(dist, f) for f in os.listdir(dist) if f.endswith(".html")]
+    seen = []
+    for p in cands:
+        try:
+            head = open(p, encoding="utf-8", errors="ignore").read(3000)
+        except OSError:
+            continue
+        m = re.search(r'name="prd-source" content="sha256:([0-9a-f]{16})"', head)
+        if m:
+            seen.append((os.path.basename(p), m.group(1)))
+    if not seen:
+        return "未构建（没有带 prd-source 指纹的容器）"
+    hit = [n for n, h in seen if h == cur]
+    if hit:
+        return "已构建（%s 指纹与当前契约一致 %s）" % ("、".join(hit[:2]), cur)
+    return "产物过期（%s 指纹 %s ≠ 当前契约 %s）→ 重出容器" % (seen[0][0], seen[0][1], cur)
+
+
 def status(d):
     gate = load_state(d)
     if gate is None:
@@ -1631,6 +1692,8 @@ def status(d):
         print(pad(str(st["stage"]), 4) + pad(str(st["no"]), 4) + pad(st["title"], 12)
               + pad(st["file"], 20) + pad(g.get("status") or "?", 11)
               + pad(str(rows) if rows else "—", 6) + str(h))
+    print("-" * 64)
+    print("第 3 段：%s" % _stage3_line(d, gate))
     print("-" * 64)
 
     conf = gate.get("confirmations") or {}
