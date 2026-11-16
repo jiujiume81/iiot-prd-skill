@@ -10,6 +10,9 @@
   python3 shared/bin/check_analysis.py <产品目录>/ --hash         # 算 M3 场景表 hash
   python3 shared/bin/check_analysis.py --init <产品目录>/ --product "..." --stage 1
   python3 shared/bin/check_analysis.py <产品目录>/ --upgrade      # 只做 _gate.json → _state.json
+  python3 shared/bin/check_analysis.py <产品目录>/ --stage 2 --seal   # 签收第 2 段出口
+                                        #   零 ERROR 且零 A-67 才落盘；已有签收需 --force
+                                        #   --force 只覆盖「已签收」，不覆盖判据
 
 退出码：0 = 放行，1 = 拦截（有 ERROR），2 = 用法错误。
 
@@ -1897,13 +1900,28 @@ def do_seal(d, issues, stage, force=False):
     """--seal：全绿才签收，写 stages["2"].sealed = {at, protoHash, mdHashes}。
 
     能带病签收的签收等于没有签收，所以有 ERROR 一律拒绝，且不写盘。
+
+    --force 只覆盖「已签收」这个状态，不覆盖判据。
+    让 --force 能跳过判据，等于给判据开了一个 --force 形状的后门，
+    和 A-25e 被"换个语序就过"是同一个病。
+    所以顺序是：先判据（含 A-67 严格判定）→ 再判是否要 --force → 最后才写盘。
     """
     if stage != 2:
         print("--seal 只能在 --stage 2 用（签收的是第 2 段的出口）")
         return 2
     errors = [i for i in issues if i[0] == E]
     if errors:
-        print("拒绝签收：还有 %d 条 ERROR。带病签收等于没签收，先全部修绿再跑 --seal。" % len(errors))
+        print("拒绝签收：还有 %d 条 ERROR。带病签收等于没签收，先全部修绿再跑 --seal"
+              "（--force 不能绕过判据）。" % len(errors))
+        return 1
+
+    # A-67 在"已签收且 hash 不等"时只报 WARN，不能靠 ERROR 拦住。
+    # 签收的语义是"我确认这份是纯净的"，所以有 hits 也一律拒绝——否则
+    # 越界版会被 --force 签收，下一次跑立刻变第四行红，用户只会觉得判据疯了。
+    hits = [i for i in issues if i[1] == "A-67"]
+    if hits:
+        print("拒绝签收：契约还不干净（%d 条 A-67）。签收前必须先清掉渲染键——"
+              "契约一改，第 3 段本来就要重做。" % len(hits))
         return 1
 
     state = load_state(d)
