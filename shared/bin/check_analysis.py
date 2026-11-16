@@ -1,0 +1,1613 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""iiot-prd-suite · 三段式分析产物校验（A 系列 46 条判据，不拆文件）
+
+用法：
+  python3 shared/bin/check_analysis.py <产品目录>/ --stage 1      # 第 1 段：只查 M1~M3
+  python3 shared/bin/check_analysis.py <产品目录>/ --stage 2      # 第 2 段：只查 M4~M6
+  python3 shared/bin/check_analysis.py <产品目录>/                # = --stage all，46 条全跑
+  python3 shared/bin/check_analysis.py <产品目录>/ --status       # 跨会话恢复视图
+  python3 shared/bin/check_analysis.py <产品目录>/ --hash         # 算 M3 场景表 hash
+  python3 shared/bin/check_analysis.py --init <产品目录>/ --product "..." --stage 1
+  python3 shared/bin/check_analysis.py <产品目录>/ --upgrade      # 只做 _gate.json → _state.json
+
+退出码：0 = 放行，1 = 拦截（有 ERROR），2 = 用法错误。
+
+--stage 的分工（24 + 16 + 6 = 46）：
+  stage 1 = A-00 / A-01~06 / A-10~14 / A-20~26 / A-24b / A-25b~e        （24 条）
+  stage 2 = A-30~34 / A-40~44 / A-50 / A-50b / A-51~54                 （16 条）
+  跨阶段  = A-60 / A-60b / A-61 / A-62 / A-63 / A-64                   （6 条，两段都跑）
+  A-1x 是小节族（按文件查必需二级标题），不计入 46，但同样按 stage 过滤。
+
+两条纪律（来自 IIOT-PRD 的教训，别再犯）：
+  1. 判据只读产物文件，不读模型说的话；
+  2. 判据不读模板里的解释文字 —— sections() 剔除 `>` 引用块，否则模板自带的说明会把判据喂饱。
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+from datetime import datetime, timezone
+
+E, W = "ERROR", "WARN"
+OK = "OK"
+issues = []
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SUITE = os.environ.get("IIOT_SUITE_ROOT") or os.path.dirname(HERE)
+TEMPLATES = os.path.join(SUITE, "assets", "templates")
+
+# 跨阶段判据：--stage 1 与 --stage 2 都必须跑，否则掉缝里
+CROSS_STAGE = {"A-60", "A-60b", "A-61", "A-62", "A-63", "A-64"}
+
+# A-63 越界词表：stage 1 不许碰原型层；stage 2 已落到契约，proto.json / capabilities 是合法产物
+OUT_OF_SCOPE = {
+    1: ["componentTree", "pages[]", "capabilities[]", "proto.json"],
+    2: ["componentTree", "pages[]"],
+}
+
+
+
+def add(level, code, msg):
+    issues.append((level, code, msg))
+
+
+# ---------------------------------------------------------------- 六步与标题
+# stage: 1 = 01-business 的出口（M1~M3），2 = 02-requirement 的出口（M4~M6）
+STEPS = [
+    {"no": 1, "stage": 1, "key": "problem", "file": "M1-problem.md", "title": "真问题",
+     "secs": ["原话", "边界与非目标", "问题与方案分离", "真问题陈述", "替代路径", "我的立场"]},
+    {"no": 2, "stage": 1, "key": "roles", "file": "M2-roles.md", "title": "角色",
+     "secs": ["角色表", "角色现实性核对", "角色关系", "缺席的角色"]},
+    {"no": 3, "stage": 1, "key": "scenarios", "file": "M3-scenarios.md", "title": "场景",
+     "secs": ["场景表", "覆盖矩阵", "优先级口径", "待确认清单", "确认记录"]},
+    {"no": 4, "stage": 2, "key": "flows", "file": "M4-flows.md", "title": "业务流程",
+     "secs": ["主流程", "分支流程", "泳道", "状态机", "断点"]},
+    {"no": 5, "stage": 2, "key": "exceptions", "file": "M5-exceptions.md", "title": "异常与边界",
+     "secs": ["异常清单", "影响量化口径", "降级路径汇总"]},
+    {"no": 6, "stage": 2, "key": "review", "file": "M6-review.md", "title": "对抗评审",
+     "secs": ["评审口径", "资深研发", "测试负责人", "业务负责人", "现场使用者",
+              "最大 5 个风险", "结论"]},
+]
+
+STEPS_BY_FILE = {s["file"]: s for s in STEPS}
+
+
+def steps_of(stage):
+    """该阶段该查哪几步。stage=0 表示全量。"""
+    return [s for s in STEPS if not stage or s["stage"] == stage]
+
+
+# --status 里每步看哪张主表（其余表只在判据里用）
+MAIN_TABLE = {1: "原话", 2: "角色表", 3: "场景表", 4: "主流程", 5: "异常清单",
+              6: ("资深研发", "测试负责人", "业务负责人", "现场使用者")}
+
+
+def primary_rows(secs, step_no):
+    """该步主表的数据行数。M6 的主表是四个角色的问题表（合起来才是它的主体）。"""
+    target = MAIN_TABLE.get(step_no)
+    if target is None:
+        return 0
+    if isinstance(target, tuple):
+        return sum(table_rows(find_sec(secs, t) or "") for t in target)
+    return table_rows(find_sec(secs, target) or "")
+
+
+def pad(text, width):
+    """按终端显示宽度补空格：中文占 2 列，否则表会歪。"""
+    import unicodedata
+    w = sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+    return text + " " * max(1, width - w)
+
+# 表头（逐字）。列名漂移是本类文档最常见的腐化方式，只认逐字 + 顺序。
+COLS = {
+    "M1_QUOTE": ["#", "原话（逐字，不许改写）", "出处", "谁说的", "时间"],
+    "M1_SEP": ["原话编号", "判定（问题/方案/混合）", "背后的损失（量化）", "证据等级",
+               "命中的判据（词性/三问/可替换）"],
+    "M1_PATH": ["编号", "路径", "具体做法", "治不了什么", "成本量级", "是否需要改系统"],
+    "M2_ROLE": ["角色名称", "角色目标", "使用频率", "关注的信息", "可能的操作权限",
+                "和其他角色的关系"],
+    "M2_REAL": ["角色名称", "是否真实存在", "与其他角色是否同一人", "由此产生的系统约束"],
+    "M2_ABSENT": ["角色", "为什么不在系统里", "他会怎么影响系统", "系统必须为他留什么出口"],
+    "M3_SCEN": ["#", "场景名称", "触发时机", "用户当前状态", "用户想完成什么",
+                "系统应该提供什么帮助", "优先级", "发生频次", "失败兜底", "受影响角色"],
+    "M3_MATRIX": ["维度", "取值", "归属", "理由"],
+    "M3_PENDING": ["#", "我拿不准的一件事", "我给的建议", "你不定会怎样", "你的回答"],
+    "M4_FLOW": ["步", "步骤", "触发者（角色/系统/设备）", "系统判断（规则或 guard）",
+                "输入", "输出", "状态变化", "批量粒度", "对应场景"],
+    "M4_BRANCH": ["分支", "从第几步分叉", "条件", "去向", "对应场景"],
+    "M4_STATE": ["状态", "谁触发", "触发动作", "→ 目标状态", "条件", "是否系统自动"],
+    "M4_BREAK": ["断点位置（第几步）", "现在没系统时靠什么完成", "上线后用户可能怎么绕过"],
+    "M5_EXC": ["类别", "异常场景", "触发条件", "影响（量化）",
+               "产品处理建议（必须含降级路径）", "对应场景/流程步"],
+    "M5_DEGRADE": ["异常类", "降级做法", "谁执行", "恢复后怎么补数据"],
+    "M6_Q": ["#", "问题", "他为什么会问", "现在缺什么", "补到哪"],
+    "M6_RISK": ["#", "风险", "上线后多久会爆", "爆了什么样", "现在能不能解", "处理结论"],
+}
+
+# 十一个维度与取值（DESIGN C.3.1，唯一源）。
+# 族名必须是短词：场景与矩阵里写的是 `族:值`，`生命周期阶段:` 这种长名会把表格挤爆。
+DIMS = [
+    ("D1",  "阶段", ["创建前", "创建", "待处理", "处理中", "待确认", "已完成", "已作废", "归档后"]),
+    ("D2",  "触发", ["计划", "异常", "手工", "接口", "扫码", "定时", "导入", "设备信号"]),
+    ("D3",  "批量", ["单条", "一批", "多批混选", "全量", "拆批", "并批", "分批到货"]),
+    # D4 只放中性的「来路」。`先入后检 / 先检后入` 是结论（谁先谁后），
+    # 写进词表等于把答案塞进题目 —— 它们靠 Step 2.5 跨系统时序与场景库 SC-11 产出。
+    ("D4",  "来路", ["正常入库", "退货再入", "让步接收", "转库调拨", "委外回收",
+                      "返工返修", "试制", "客户供料", "紧急放行"]),
+    ("D5",  "角色", ["发起", "执行", "审核", "下游等待", "监管", "外部方", "班组长", "替班"]),
+    ("D6",  "结果", ["通过", "部分成功", "全失败", "超时", "重复", "越权", "数据不全", "断网"]),
+    ("D7",  "连续", ["编号连续", "断号", "重号", "跨月跨年", "一物多码", "多物一码", "人为改号"]),
+    ("D8",  "版本", ["首建", "标准换版", "主数据变更", "作废重开", "历史迁移"]),
+    ("D9",  "时间", ["白班", "夜班", "交接班", "峰谷", "跨天", "月末", "停产检修"]),
+    ("D10", "现场", ["产线", "工位", "车间", "仓库", "在途", "无网", "戴手套", "噪音", "光线"]),
+    ("D11", "形态", ["粉体", "液体", "卷材", "结构件", "气体", "其他"]),
+]
+DIM_NAMES = {code: name for code, name, _ in DIMS}
+DIM_VALUES = {code: vals for code, _, vals in DIMS}
+
+# 制造业异常 11 类（E.5 / A-40）。类别列必须在第一列。
+EXC_CLASSES = [
+    ("用户操作", ["用户操作"]),
+    ("系统状态", ["系统状态", "系统"]),
+    ("数据", ["数据"]),
+    ("权限", ["权限"]),
+    ("网络接口", ["网络", "接口"]),
+    ("并发重复", ["并发", "重复"]),
+    ("历史数据兼容", ["历史", "兼容"]),
+    ("运营后台", ["运营", "后台"]),
+    ("设备与硬件", ["设备与硬件", "设备", "硬件", "外设", "扫码枪", "打印机", "电子秤", "PDA", "网关"]),
+    ("工艺与配方", ["工艺", "配方", "参数", "首件"]),
+    ("追溯断链", ["断链", "追溯"]),
+    ("标准与版本", ["标准与版本", "标准", "版本"]),
+]
+EXC_ORDER = [name for name, _ in EXC_CLASSES]
+
+# 结论型取值黑名单：把「答案」写进维度词表，扫出来的只是自己的假设
+CONCLUSION_VALUES = ["先入后检", "先检后入", "先做后审", "先审后做", "事后补录"]
+
+FORBIDDEN_PHRASES = ["待定", "TBD", "建议考虑", "可以酌情", "视情况", "（待填）", "(待填)"]
+# 越界词表按 stage 换表，见文件头 OUT_OF_SCOPE（1 = 分析段，2 = 落契约段）
+EMPTY_WORDING = ["参考行业最佳实践", "提升易用性", "优化体验"]
+
+IMPLEMENT_NOUNS = ["页面", "按钮", "弹框", "弹窗", "字段", "接口", "菜单", "标签页"]
+DELIVERY_HINTS = ["交", "给", "审", "导出给"]
+
+
+# ---------------------------------------------------------------- 基础解析
+def read(p):
+    with open(p, encoding="utf-8") as f:
+        return f.read()
+
+
+def sections(md):
+    """抓二级标题，返回 {标题原文: 该节正文}。
+
+    剔除 `>` 引用块：模板里的说明文字若被算进正文，判据会被自己喂饱（IIOT-PRD 踩过）。
+    判据不读自己的注释。
+    """
+    out, cur, buf = {}, None, []
+    for line in md.splitlines():
+        m = re.match(r"^##\s+(.+?)\s*$", line)
+        if m:
+            if cur is not None:
+                out[cur] = "\n".join(buf)
+            cur, buf = m.group(1), []
+        elif cur is not None:
+            if line.lstrip().startswith(">"):
+                continue
+            buf.append(line)
+    if cur is not None:
+        out[cur] = "\n".join(buf)
+    return out
+
+
+def find_sec(secs, kw):
+    for k, v in secs.items():
+        if kw in k:
+            return v
+    return None
+
+
+def find_secs(secs, kw):
+    return [v for k, v in secs.items() if kw in k]
+
+
+def is_sep(line):
+    return bool(re.match(r"^\|[\s:\-|]+\|$", line.strip()))
+
+
+def cells(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def parse_table(block):
+    """返回 (表头 cells, 数据行 list[cells])。
+
+    数据行过滤：整行全空、或全格都是占位符，不算数据（模板骨架不能拿来充数）。
+    """
+    if not block:
+        return [], []
+    lines = [ln.strip() for ln in block.splitlines() if ln.strip().startswith("|")]
+    if not lines:
+        return [], []
+    header = cells(lines[0])
+    rows = []
+    for ln in lines[1:]:
+        if is_sep(ln):
+            continue
+        cs = cells(ln)
+        if all((not c) or c in ("（待填）", "(待填)", "—", "-") for c in cs):
+            continue
+        rows.append(cs)
+    return header, rows
+
+
+def grab(sec_text, cols_key, code, what):
+    """取表并把列名逐字校验一遍。列名不对，后续判据全是假绿，所以在这里拦。"""
+    header, rows = parse_table(sec_text)
+    want = COLS[cols_key]
+    if not header:
+        add(E, code, "%s 里没找到表格（应为 %d 列：%s）" % (what, len(want), " | ".join(want)))
+        return [], []
+    if header != want:
+        miss = [c for c in want if c not in header]
+        extra = [c for c in header if c not in want]
+        detail = []
+        if miss:
+            detail.append("缺「%s」" % "、".join(miss))
+        if extra:
+            detail.append("多「%s」" % "、".join(extra))
+        if not detail:
+            detail.append("顺序不对")
+        add(E, code, "%s 列名与规范不一致：%s（规范：%s）" % (what, "；".join(detail), " | ".join(want)))
+        return header, rows
+    return header, rows
+
+
+def col(header, name):
+    return header.index(name) if name in header else -1
+
+
+def cell(row, idx):
+    if idx < 0 or idx >= len(row):
+        return ""
+    return row[idx].strip()
+
+
+def table_rows(block):
+    """数表格数据行（排除表头与分隔线）。"""
+    _, rows = parse_table(block)
+    return len(rows)
+
+
+def list_items(block):
+    """数 Markdown 列表项。要求标记后有空格，否则 `---` 会被算成一条。"""
+    return len(re.findall(r"^\s*(?:\d{1,2}[.、)]|[-*+]\s)\s*\S", block or "", re.M))
+
+
+def parse_time(s):
+    """ISO8601 → aware datetime；不带时区按本地时区。"""
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt
+
+
+def mtime_aware(path):
+    return datetime.fromtimestamp(os.path.getmtime(path), tz=timezone.utc)
+
+
+def norm_value(v):
+    """维度取值比对：去掉括号补充说明后再比，`归档后（≥30 天）` 与 `归档后` 视为同一格。"""
+    return re.sub(r"（.*?）|\(.*?\)", "", v or "").strip()
+
+
+def digest12(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def scene_hash(md_text):
+    """M3 场景表 hash：整份文件剔除「## 确认记录」节后取 sha256 前 12 位。
+
+    只对正文算，避免"记录一写就把自己判红"；同时确认后用 touch 改 mtime 也糊弄不过去。
+    """
+    lines = md_text.replace("\r\n", "\n").split("\n")
+    out, skipping = [], False
+    for ln in lines:
+        m = re.match(r"^##\s+(.+?)\s*$", ln)
+        if m:
+            skipping = "确认记录" in m.group(1)
+        if not skipping:
+            out.append(ln)
+    return digest12("\n".join(out).rstrip() + "\n")
+
+
+# ---------------------------------------------------------------- 闸门
+STATE_FILE = "_state.json"
+LEGACY_FILE = "_gate.json"
+STATE_VERSION = "2.0"
+
+
+def artifact_hash(path):
+    """产物指纹：前 12 位。缺文件返回 None。"""
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:12]
+
+
+def _scene_ids_by_priority(d, pri):
+    """从 M3 场景表取某优先级的场景编号（导出给 02 用，不让它重扫场景）。"""
+    p = os.path.join(d, "M3-scenarios.md")
+    if not os.path.isfile(p):
+        return []
+    blk = find_sec(sections(read(p)), "场景表")
+    if blk is None:
+        return []
+    header, body = parse_table(blk)
+    if not header:
+        return []
+    i_id, i_pri = col(header, "#"), col(header, "优先级")
+    return [cell(r, i_id) for r in body if pri in cell(r, i_pri).upper()]
+
+
+def _roles(d):
+    p = os.path.join(d, "M2-roles.md")
+    if not os.path.isfile(p):
+        return []
+    blk = find_sec(sections(read(p)), "角色表")
+    if blk is None:
+        return []
+    header, body = parse_table(blk)
+    if not header:
+        return []
+    i_name = col(header, "角色名称")
+    return [cell(r, i_name) for r in body if cell(r, i_name)]
+
+
+def derive(state, d):
+    """把 steps 汇总成 stages，并导出 01→02 的机读交接块。纯派生物，不写盘。"""
+    steps = state.get("steps") or []
+    stages = {}
+    for n in (1, 2, 3):
+        mine = [s for s in steps if s.get("stage") == n]
+        st = [s.get("status") for s in mine]
+        if mine and all(x == "done" for x in st):
+            status = "done"
+        elif any(x in ("done", "in_progress") for x in st):
+            status = "in_progress"
+        else:
+            status = "pending"
+        stages[str(n)] = {
+            "status": status,
+            "artifacts": {s["file"]: artifact_hash(os.path.join(d, s["file"])) for s in mine},
+        }
+    # stage 3 的产物是 proto 与容器，不在 M 文件里
+    proto = state.get("protoFile") or ""
+    if not proto:
+        found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
+        if len(found) == 1:
+            proto = found[0]
+            state["protoFile"] = proto
+    stages["3"]["artifacts"] = {proto: artifact_hash(os.path.join(d, proto))} if proto else {}
+    stages["1"]["export"] = {"p0": _scene_ids_by_priority(d, "P0"),
+                             "p1": _scene_ids_by_priority(d, "P1"),
+                             "roles": _roles(d),
+                             "openQuestions": [q.get("id") for q in (state.get("openQuestions") or [])]}
+    if proto:
+        stages["2"]["export"] = {"proto": proto,
+                                 "artifacts": {s["file"]: artifact_hash(os.path.join(d, s["file"]))
+                                               for s in steps if s.get("stage") == 2}}
+    state["stages"] = stages
+    # 当前段：第一个没 done 的段
+    cur_stage = next((n for n in (1, 2, 3) if stages[str(n)]["status"] != "done"), 3)
+    state["stage"] = cur_stage
+    nxt = next((s for s in steps if s.get("status") != "done"), None)
+    state["current"] = {"stage": cur_stage,
+                        "step": (nxt or (steps[-1] if steps else {})).get("no"),
+                        "file": (nxt or (steps[-1] if steps else {})).get("file"),
+                        "status": (nxt or {}).get("status", "done")}
+    return state
+
+
+def upgrade_gate(gate):
+    """_gate.json (v1.0) → _state.json (v2.0)。
+
+    只做字段搬家，不动任何业务值；不写盘（写盘在 load_state 里）。
+    """
+    steps = []
+    for st in (gate.get("steps") or []):
+        spec = STEPS_BY_FILE.get(st.get("file") or "")
+        steps.append({
+            "no": st.get("no"),
+            "stage": (spec or {}).get("stage", 1),
+            "key": st.get("key") or (spec or {}).get("key"),
+            "file": st.get("file"),
+            "status": st.get("status") or "pending",
+            "doneAt": st.get("doneAt"),
+            "rows": st.get("rows") or 0,
+        })
+    for spec in STEPS:
+        if not any(s["no"] == spec["no"] for s in steps):
+            steps.append({"no": spec["no"], "stage": spec["stage"], "key": spec["key"],
+                          "file": spec["file"], "status": "pending", "doneAt": None, "rows": 0})
+    steps.sort(key=lambda s: s["no"] or 0)
+
+    return {
+        "stateVersion": STATE_VERSION,
+        "product": gate.get("product") or "",
+        "createdAt": gate.get("createdAt"),
+        "updatedAt": datetime.now().astimezone().replace(microsecond=0).isoformat(),
+        "protoFile": gate.get("protoFile") or "",
+        "stage": 1,
+        "current": {},
+        "steps": steps,
+        "confirmations": gate.get("confirmations") or {},
+        "artifacts": {},
+        "matrix": gate.get("matrix") or {},
+        "nonGoals": gate.get("nonGoals") or [],
+        "scale": gate.get("scale") or {},
+        "waived": gate.get("waived") or {},
+        "openQuestions": gate.get("openQuestions") or [],
+        "upgradedFrom": "gateVersion:%s" % (gate.get("gateVersion") or "?"),
+    }
+
+
+def load_state(d, write_upgrade=True):
+    """优先读 _state.json；没有就读 _gate.json 并升级（打印一行，不静默）。"""
+    sp = os.path.join(d, STATE_FILE)
+    gp = os.path.join(d, LEGACY_FILE)
+    if os.path.isfile(sp):
+        try:
+            state = json.loads(read(sp))
+        except ValueError as exc:
+            add(E, "A-00", "_state.json 不是合法 JSON：%s" % exc)
+            return None
+        state["artifacts"] = {s["file"]: artifact_hash(os.path.join(d, s["file"]))
+                              for s in (state.get("steps") or [])}
+        derive(state, d)
+        if write_upgrade:
+            _sync(sp, state)
+        return state
+    if os.path.isfile(gp):
+        try:
+            legacy = json.loads(read(gp))
+        except ValueError as exc:
+            add(E, "A-00", "_gate.json 不是合法 JSON：%s" % exc)
+            return None
+        state = upgrade_gate(legacy)
+        state["artifacts"] = {s["file"]: artifact_hash(os.path.join(d, s["file"]))
+                              for s in state["steps"]}
+        derive(state, d)
+        if write_upgrade:
+            _sync(sp, state)
+            print("[state] 检测到旧格式 _gate.json（gateVersion %s）→ 已生成 _state.json（%s）；"
+                  "原文件保留未动" % (legacy.get("gateVersion") or "?", STATE_VERSION))
+        return state
+    add(E, "A-00", "%s / %s 都不存在：分析未启动，先跑 --init 起骨架" % (STATE_FILE, LEGACY_FILE))
+    return None
+
+
+def _sync(path, state):
+    """只在内容真的变了时才写，避免每次读都改 mtime。"""
+    body = json.dumps(state, ensure_ascii=False, indent=2, sort_keys=False)
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            if f.read() == body:
+                return
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(body)
+
+
+
+def load_gate(d):
+    """旧名保留：所有调用点改为 load_state 的薄包装。"""
+    return load_state(d)
+
+
+
+def gate_confirm(gate, mid):
+    return ((gate or {}).get("confirmations") or {}).get(mid) or {}
+
+
+def check_matrix_counts(gate, header, rows, confirmed_m3):
+    """A-24：总格数按取值表算，空格 0，待确认 ≤7，排除 ≤40%。"""
+    for code, name, vals in DIMS:
+        bad = [v for v in vals if v in CONCLUSION_VALUES]
+        if bad:
+            add(E, "A-24", "维度 %s（%s）的取值表里有结论型取值：%s —— 答案写进题目，"
+                           "扫出来的是循环论证" % (code, name, "、".join(bad)))
+
+    enabled = ((gate.get("matrix") or {}).get("enabledDims")) or [c for c, _, _ in DIMS]
+    unknown = [d for d in enabled if d not in DIM_VALUES]
+    if unknown:
+        add(E, "A-24", "matrix.enabledDims 里有未知维度：%s" % "、".join(unknown))
+        enabled = [d for d in enabled if d in DIM_VALUES]
+
+    expected = [(d, v) for d in enabled for v in DIM_VALUES[d]]
+    total = len(expected)
+
+    i_dim, i_val, i_own = col(header, "维度"), col(header, "取值"), col(header, "归属")
+    i_why = col(header, "理由")
+    seen, mapped, excluded, pending, bad_own = {}, 0, 0, 0, []
+    for r in rows:
+        raw_dim, raw_val = cell(r, i_dim), cell(r, i_val)
+        m = re.match(r"^(D\d+)", raw_dim)
+        if not m or m.group(1) not in DIM_VALUES:
+            add(E, "A-24", "覆盖矩阵行「%s / %s」的维度不是 D1~D10" % (raw_dim, raw_val))
+            continue
+        d = m.group(1)
+        if d not in enabled:
+            add(E, "A-24", "覆盖矩阵扫了未启用的维度 %s（%s）" % (d, raw_val))
+            continue
+        hit = [v for v in DIM_VALUES[d] if norm_value(v) == norm_value(raw_val)]
+        if not hit:
+            add(E, "A-24", "%s 的取值「%s」不在取值表里（取值表见 references/03-scenarios.md，共 %d 维）"
+                % (d, raw_val, len(DIMS)))
+            continue
+        key = (d, norm_value(hit[0]))
+        if key in seen:
+            add(E, "A-24", "覆盖矩阵重复登记：%s / %s" % (d, hit[0]))
+            continue
+        seen[key] = r
+        own = cell(r, i_own)
+        if re.match(r"^S\d+", own):
+            mapped += 1
+        elif own == "排除":
+            excluded += 1
+            why = cell(r, i_why)
+            if any(w in why for w in ("不适用", "业务上不需要", "业务不需要", "概率低", "不需要")):
+                add(E, "A-24b", "排除理由不能是空话：%s / %s → 「%s」" % (d, hit[0], why))
+            elif not (re.search(r"\d", why) or
+                      re.search(r"ERP|MES|WMS|QMS|LIMS|SPC|SRM|EAM|PLC|SCADA|APS|PLM|ANDON", why) or
+                      re.search(r"S\d|第\s*\d+\s*步", why)):
+                add(E, "A-24b", "排除理由要含具体事实（数字/系统名/单据名/场景号/步号）：%s / %s → 「%s」"
+                    % (d, hit[0], why))
+        elif own == "待确认":
+            pending += 1
+        else:
+            bad_own.append("%s/%s=%s" % (d, hit[0], own or "(空)"))
+
+    for b in bad_own:
+        add(E, "A-24", "矩阵归属只能是 S 编号 / 排除 / 待确认，实际是 %s" % b)
+
+    missing = [(d, v) for d, v in expected if (d, norm_value(v)) not in seen]
+    if missing:
+        show = "、".join("%s/%s" % (d, v) for d, v in missing[:8])
+        add(E, "A-24", "覆盖矩阵有 %d 个空格（总格数 %d）：%s%s"
+            % (len(missing), total, show, " …" if len(missing) > 8 else ""))
+
+    got = mapped + excluded + pending
+    if got != total:
+        add(E, "A-24", "矩阵归属合计 %d ≠ 总格数 %d（已映射 %d / 排除 %d / 待确认 %d）"
+            % (got, total, mapped, excluded, pending))
+    if pending > 7:
+        add(E, "A-24", "矩阵待确认 %d 格 > 7：这不是穷举，是没拍板" % pending)
+    if total and excluded / float(total) > 0.40:
+        add(E, "A-24", "排除 %d 格占 %.0f%% > 40%%：把该做的场景「排除」掉了"
+            % (excluded, excluded * 100.0 / total))
+    if confirmed_m3 and pending:
+        assumed = len([q for q in ((gate.get("openQuestions") or []))
+                       if q.get("status") == "assumed"])
+        if assumed < pending:
+            add(E, "A-24", "M3 已确认但矩阵还有 %d 格待确认，openQuestions 里只有 %d 条 assumed 兜底："
+                           "每一格待确认都要有一条假定的默认值" % (pending, assumed))
+
+    claimed = (gate.get("matrix") or {})
+    for k, actual in (("totalCells", total), ("mapped", mapped),
+                      ("excluded", excluded), ("pending", pending)):
+        if k in claimed and claimed[k] != actual:
+            add(E, "A-24", "matrix.%s 写的是 %s，实际按文件算是 %s（_gate.json 与产物不一致）"
+                % (k, claimed[k], actual))
+    return total, mapped, excluded, pending
+
+
+def check_gate_m3(d, gate):
+    """A-25：五重校验。这是全 skill 唯一一个人工硬闸门。"""
+    c = gate_confirm(gate, "M3")
+    if not c.get("confirmed"):
+        add(E, "A-25", "M3（第 3 步闸门）未确认：场景没被用户确认，M4 及之后一律不许写。"
+                       "拦截句式：请回我一句「场景没遗漏，可以继续」")
+        if os.path.isfile(os.path.join(d, "M4-flows.md")):
+            add(E, "A-25", "第⑤重（未跳步）：M3 未确认但 M4-flows.md 已存在——先写第 4 步再补签")
+        return False
+
+    # ① 有人
+    by = (c.get("by") or "").strip()
+    if not by:
+        add(E, "A-25", "第①重（有人）：confirmations.M3.by 为空——无签署人的确认等于没确认")
+    elif re.search(r"AI|模型|助手|Claude|GPT|assistant", by, re.I):
+        add(E, "A-25", "第①重（有人）：签署人写的是「%s」——模型不许替用户签字" % by)
+
+    # ② 有时
+    at = parse_time(c.get("at"))
+    now = datetime.now(tz=timezone.utc)
+    if at is None:
+        add(E, "A-25", "第②重（有时）：confirmations.M3.at 不是合法 ISO8601：%r" % c.get("at"))
+    elif at > now:
+        add(E, "A-25", "第②重（有时）：确认时间 %s 在未来，任何 mtime 都比它早，判据会恒绿"
+            % c.get("at"))
+
+    # ③ 有据
+    quote = (c.get("quote") or "").strip()
+    ok3, why3 = quote_ok(quote)
+    if not ok3:
+        add(E, "A-25", "第③重（有据）：quote「%s」不足以证明是用户说的——%s" % (quote, why3))
+
+    # ④ 对版
+    m3 = os.path.join(d, "M3-scenarios.md")
+    cur = scene_hash(read(m3)) if os.path.isfile(m3) else ""
+    claimed = (c.get("contentHash") or "").strip().lower()
+    if not claimed:
+        add(E, "A-25", "第④重（对版）：confirmations.M3.contentHash 为空——"
+                       "没有版本指纹，确认后偷偷改场景表没人知道")
+    elif claimed != cur:
+        add(E, "A-25", "第④重（对版）：确认的是旧版。contentHash=%s，当前场景表是 %s"
+                       "（确认后改过内容，或 hash 没重算）" % (claimed, cur))
+
+    # ⑤ 未跳步
+    m4 = os.path.join(d, "M4-flows.md")
+    if at and os.path.isfile(m4):
+        if mtime_aware(m4) < at:
+            add(E, "A-25", "第⑤重（未跳步）：M4-flows.md 的写入时间早于 M3 确认时间，"
+                           "属先写第 4 步再回头补签")
+    return ok3 and bool(by) and at is not None and claimed == cur
+
+
+def check_gate_vs_m3(d, gate):
+    """A-25d：gate.openQuestions 必须与 M3 待确认清单逐字一致。
+
+    形对义错是最难抓的一类：status 和 decision 都在，文本却是模板默认值。
+    下游只读 _gate.json，看到的就是「问交接班、答不能合并」。
+    """
+    p = os.path.join(d, "M3-scenarios.md")
+    if not os.path.isfile(p):
+        return
+    sec = find_sec(sections(read(p)), "待确认清单")
+    header, rows = parse_table(sec)
+    if not header:
+        return
+    i_id, i_text = col(header, "#"), col(header, "我拿不准的一件事")
+    i_sug = col(header, "我给的建议")
+    table = {cell(r, i_id): (cell(r, i_text), cell(r, i_sug)) for r in rows}
+    qs = gate.get("openQuestions") or []
+    for q in qs:
+        qid = str(q.get("id") or "")
+        if qid not in table:
+            add(E, "A-25d", "openQuestions 的 %s 在 M3 待确认清单里找不到同号行" % qid)
+            continue
+        text, sug = table[qid]
+        if (q.get("text") or "").strip() != text:
+            add(E, "A-25d", "%s 的 text 与 M3 待确认清单不一致：gate「%s」/ 表「%s」"
+                % (qid, (q.get("text") or "")[:18], text[:18]))
+        if (q.get("suggest") or "").strip() != sug:
+            add(E, "A-25d", "%s 的 suggest 与 M3 待确认清单不一致：gate「%s」/ 表「%s」"
+                % (qid, (q.get("suggest") or "")[:18], sug[:18]))
+    for qid in table:
+        if qid not in [str(q.get("id") or "") for q in qs]:
+            add(E, "A-25d", "M3 待确认清单的 %s 没写进 openQuestions，机器可读的那份缺一条" % qid)
+
+
+# decision 里写死的条数 → 必须等于 steps[].rows
+COUNT_WORDS = {"原话": 1, "角色": 2, "场景": 3, "流程": 4, "异常": 5, "风险": 6}
+
+
+# 业务计数：三种语序都要认。「19 条场景」在中文里比「场景 19 条」更常见，
+# 只认一种就等于允许一半的复述漏过去，这条判据的意义就没了。
+COUNT_PATTERNS = [
+    r"(原话|角色|场景|流程|异常|风险|P0)(?:表)?[^\d，。；]{0,4}\d+\s*(?:条|个)",  # 场景表 19 条 / P0 有 6 条
+    r"\d+\s*(?:条|个)\s*(原话|角色|场景|流程|异常|风险|P0)",   # 19 条场景
+    r"(?:共|合计|总计)\s*\d+\s*(?:条|个)",                      # 共 19 条
+]
+
+
+def check_decision_counts(gate):
+    """A-25e：decision 里只要命中业务计数就 WARN，不比对数字。
+
+    为什么删掉比对：比对只能拦「写错」，拦不住「当时写对、后来改了场景忘了改 decision」——
+    后者才是真会发生的。禁写第二处从根上消掉了这个腐化形态，也省掉一张会腐化的映射表。
+    所以这里只认「有没有写」，不认「写得对不对」；级别因此只能是 WARN，误报成本必须为零。
+    「另外 2 条按默认值」这类表述不带主体词、也不带共/合计/总计，不会误伤。
+    """
+    c = (gate.get("confirmations") or {}).get("M3") or {}
+    dec = c.get("decision") or ""
+    for pat in COUNT_PATTERNS:
+        for m in re.finditer(pat, dec):
+            add(W, "A-25e", "M3.decision 里写了「%s」：条数只该活在 steps[].rows；"
+                            "要写就写成「见 M3 场景表」，别写死数字" % m.group(0))
+
+
+def quote_ok(quote):
+    r"""③ 的判据（主控修正版）：≥4 字，且命中任一具体性条件。
+
+    命中即通过：
+      - 含场景编号 `S\d`
+      - 含维度编号 `D\d` 或维度名（生命周期阶段/触发方式/…）
+      - 含「没遗漏 / 没有遗漏 / 无遗漏」
+      - 去掉口头语后仍有 ≥2 个业务实词（≥2 字的词段）
+    仅「确认 / 好的 / ok / 可以」这类无信息量的回执，判不通过。
+    """
+    q = (quote or "").strip()
+    if len(q) < 4:
+        return False, "quote 少于 4 字"
+    if re.search(r"S\d", q) or re.search(r"D\d{1,2}\b", q):
+        return True, ""
+    for name in DIM_NAMES.values():
+        if name in q:
+            return True, ""
+    if re.search(r"没遗漏|没有遗漏|无遗漏", q):
+        return True, ""
+    stop = ["确认", "好的", "可以", "没问题", "继续", "同意", "行", "嗯", "对的", "是的",
+            "ok", "OK", "收到", "知道"]
+    text = q
+    for w in stop:
+        text = text.replace(w, " ")
+    words = [w for w in re.split(r"[^\u4e00-\u9fa5A-Za-z0-9]+", text) if len(w) >= 2]
+    if len(words) >= 2:
+        return True, ""
+    return False, "只有一个无信息量的回执，没有具体对象或结论"
+
+
+# ---------------------------------------------------------------- 各文件判据
+def check_m1(path):
+    txt = read(path)
+    secs = sections(txt)
+    if find_sec(secs, "原话") is None:
+        add(E, "A-01", "M1 缺「## 原话」节")
+    else:
+        header, rows = grab(find_sec(secs, "原话"), "M1_QUOTE", "A-01", "M1 原话表")
+        if rows:
+            if len(rows) < 3:
+                add(E, "A-01", "M1 原话表只有 %d 行，至少 3 行（转述不算，要逐字）" % len(rows))
+            i_q, i_src = col(header, "原话（逐字，不许改写）"), col(header, "出处")
+            for r in rows:
+                q = cell(r, i_q)
+                if len(q) < 8:
+                    add(E, "A-01", "M1 原话「%s」少于 8 字：这是转述不是原话" % (q or "(空)"))
+                if not cell(r, i_src):
+                    add(E, "A-01", "M1 原话「%s」的出处为空（会话/会议/微信/文档名）" % q[:12])
+        elif header:
+            add(E, "A-01", "M1 原话表没有数据行")
+
+    if find_sec(secs, "问题与方案分离") is None:
+        add(E, "A-02", "M1 缺「## 问题与方案分离」节")
+    else:
+        header, rows = grab(find_sec(secs, "问题与方案分离"), "M1_SEP", "A-02", "M1 问题与方案分离表")
+        if header and not rows:
+            add(E, "A-02", "M1 问题与方案分离表没有数据行")
+        plan_like = 0
+        for r in rows:
+            empties = [COLS["M1_SEP"][i] for i, c in enumerate(r) if i < 5 and not c]
+            if empties:
+                add(E, "A-02", "M1 问题与方案分离表有一行缺格：%s" % "、".join(empties))
+            level = cell(r, col(header, "证据等级"))
+            if level and not re.search(r"stated|inferred|measured", level):
+                add(E, "A-02", "证据等级必须标 stated / inferred / measured（可分行标），实际写的是「%s」" % level)
+            verdict = cell(r, col(header, "判定（问题/方案/混合）"))
+            if "方案" in verdict or "混合" in verdict:
+                plan_like += 1
+        if rows and plan_like < 2:
+            add(E, "A-03", "判定为『方案』或『混合』的只有 %d 条（要求 ≥2）——"
+                           "全部判成问题，说明没做分离，直接把方案当需求" % plan_like)
+
+    if find_sec(secs, "替代路径") is None:
+        add(E, "A-04", "M1 缺「## 替代路径」节")
+    else:
+        header, rows = grab(find_sec(secs, "替代路径"), "M1_PATH", "A-04", "M1 替代路径表")
+        if header:
+            if len(rows) < 3:
+                add(E, "A-04", "M1 替代路径只有 %d 条，至少 3 条" % len(rows))
+            i_sys = col(header, "是否需要改系统")
+            if not any("否" in cell(r, i_sys) for r in rows):
+                add(E, "A-04", "M1 替代路径里没有一条『是否需要改系统 = 否』——"
+                               "三条都在讲怎么改产品，说明没考虑过更省钱的路")
+
+    stand = find_sec(secs, "我的立场")
+    if stand is None:
+        add(E, "A-05", "M1 缺「## 我的立场」节：分析文档必须给结论")
+    else:
+        if "看情况" in stand:
+            add(E, "A-05", "「我的立场」出现『看情况』：这就是不给结论")
+        if not re.search(r"不做|先做别的|做", stand):
+            add(E, "A-05", "「我的立场」没有出现『做 / 不做 / 先做别的』三者之一")
+
+    stmt = find_sec(secs, "真问题陈述") or ""
+    if stmt and not re.search(r"\d", stmt):
+        add(W, "A-06", "真问题陈述里没有数字：{谁} 在 {什么场合} 因为 {什么机制} 损失 {多少}，"
+                       "「多少」必须量化")
+
+
+def check_m2(path):
+    secs = sections(read(path))
+    roles, real_rows, absents = [], [], []
+    if find_sec(secs, "角色表") is None:
+        add(E, "A-10", "M2 缺「## 角色表」节")
+    else:
+        header, rows = grab(find_sec(secs, "角色表"), "M2_ROLE", "A-10", "M2 角色表")
+        roles = rows
+        if header and len(rows) < 3:
+            add(E, "A-10", "M2 角色表只有 %d 行，至少 3 行" % len(rows))
+        i_freq = col(header, "使用频率")
+        for r in rows:
+            f = cell(r, i_freq)
+            if not re.search(r"(次|批)", f) or not re.search(r"[天周月]", f):
+                add(E, "A-11", "使用频率要写成「N 次/天」这种可算的数，实际写的是「%s」" % (f or "(空)"))
+
+    if find_sec(secs, "角色现实性核对") is None:
+        add(E, "A-12", "M2 缺「## 角色现实性核对」节")
+    else:
+        header, rows = grab(find_sec(secs, "角色现实性核对"), "M2_REAL", "A-12", "M2 角色现实性核对表")
+        real_rows = rows
+        if header and len(rows) != len(roles):
+            add(E, "A-12", "现实性核对 %d 行 ≠ 角色表 %d 行：每个角色都要核一遍"
+                % (len(rows), len(roles)))
+        i_name = col(header, "角色名称")
+        i_exist = col(header, "是否真实存在")
+        i_constraint = col(header, "由此产生的系统约束")
+        names = set(cell(r, 0) for r in roles) if roles else set()
+        for r in rows:
+            name = cell(r, i_name)
+            if names and name not in names:
+                add(E, "A-12", "现实性核对里的「%s」在角色表里找不到（两张表角色名要逐字一致）" % name)
+            if "否" in cell(r, i_exist) and len(cell(r, i_constraint)) < 4:
+                add(E, "A-12", "角色「%s」标了『不存在』，却没写由此产生的系统约束" % name)
+
+    if find_sec(secs, "缺席的角色") is None:
+        add(E, "A-13", "M2 缺「## 缺席的角色」节")
+    else:
+        header, rows = grab(find_sec(secs, "缺席的角色"), "M2_ABSENT", "A-13", "M2 缺席的角色表")
+        absents = rows
+        if header and len(rows) < 2:
+            add(E, "A-13", "缺席的角色只有 %d 行，至少 2 行" % len(rows))
+        i_out = col(header, "系统必须为他留什么出口")
+        for r in rows:
+            if not cell(r, i_out):
+                add(E, "A-13", "缺席角色「%s」没写系统要给他留什么出口" % cell(r, 0))
+
+    rel = find_sec(secs, "角色关系") or ""
+    # 硬约束里点名「缺席的角色」（供应商/客审方）也算点名——它们同样是关系的一环
+    names = [cell(r, 0) for r in roles if cell(r, 0)]
+    names += [cell(r, 0).split("/")[0].strip() for r in absents if cell(r, 0)]
+    numbered = re.findall(r"^\s*\d\.\s*(.+)$", rel, re.M)
+    if len(numbered) < 3:
+        add(W, "A-14", "角色关系下方只有 %d 条硬约束，至少 3 条" % len(numbered))
+    else:
+        vague = [x for x in numbered if not any(n in x for n in names)]
+        if vague:
+            add(W, "A-14", "硬约束里没点名具体角色：%s" % vague[0][:24])
+
+
+def check_m3(path, gate, confirmed_m3):
+    txt = read(path)
+    secs = sections(txt)
+    scen_rows, p0 = [], []
+    if find_sec(secs, "场景表") is None:
+        add(E, "A-20", "M3 缺「## 场景表」节")
+    else:
+        header, rows = grab(find_sec(secs, "场景表"), "M3_SCEN", "A-20", "M3 场景表")
+        scen_rows = rows
+        i_name = col(header, "场景名称")
+        i_trig = col(header, "触发时机")
+        i_state = col(header, "用户当前状态")
+        i_want = col(header, "用户想完成什么")
+        i_help = col(header, "系统应该提供什么帮助")
+        i_pri = col(header, "优先级")
+        i_freq = col(header, "发生频次")
+        i_fall = col(header, "失败兜底")
+        i_who = col(header, "受影响角色")
+
+        if header and len(rows) < 15:
+            add(E, "A-20", "M3 场景表只有 %d 行，至少 15 行（十一维扫完不可能只有这么点）" % len(rows))
+        p0 = [r for r in rows if cell(r, i_pri).upper().startswith("P0")]
+        if header and len(p0) < 5:
+            add(E, "A-20", "P0 场景只有 %d 条，至少 5 条——没分主次等于没排优先级" % len(p0))
+
+        for r in rows:
+            name = cell(r, i_name)
+            bad = [w for w in IMPLEMENT_NOUNS if w in name]
+            reportish = [w for w in ("报表", "报告") if w in name]
+            if bad:
+                add(E, "A-21", "场景名「%s」含实现名词「%s」：这是方案不是场景" % (name, bad[0]))
+            elif reportish:
+                want = cell(r, i_want)
+                if any(h in want for h in DELIVERY_HINTS):
+                    add(W, "A-21", "场景名「%s」含「%s」，但『想完成什么』是交付语义（%s），"
+                                   "按业务对象放行" % (name, reportish[0], want[:16]))
+                else:
+                    add(E, "A-21", "场景名「%s」含实现名词「%s」：这是方案不是场景"
+                        % (name, reportish[0]))
+
+            miss = [n for n, v in (("场景名称", name), ("触发时机", cell(r, i_trig)),
+                                   ("用户当前状态", cell(r, i_state)),
+                                   ("用户想完成什么", cell(r, i_want)),
+                                   ("系统应该提供什么帮助", cell(r, i_help)),
+                                   ("发生频次", cell(r, i_freq))) if not v]
+            if miss:
+                add(E, "A-22", "场景「%s」有 %d 个字段是空的：%s"
+                    % (name or "(无编号)", len(miss), "、".join(miss)))
+            trig = cell(r, i_trig)
+            # 空话黑名单：包含匹配、命中即 ERROR、不看长度。
+            # 反向用白名单会误杀「换版生效日」「交接班前 10 分钟」这类真时间，所以只拦空话。
+            VAGUE_TRIG = ("需要时", "需要的时候", "视情况", "看情况", "随时", "合适的时",
+                          "必要时", "按需", "待定", "业务需要", "计划安排", "有异常时")
+            hit = [w for w in VAGUE_TRIG if w in trig]
+            if trig and hit:
+                add(E, "A-22", "场景「%s」的触发时机是空话「%s」（命中「%s」）：要写时间点或事件"
+                    % (name, trig, hit[0]))
+            elif trig and len(trig) < 6:
+                add(E, "A-22", "场景「%s」的触发时机只有 %d 字：「%s」看不出什么时候发生"
+                    % (name, len(trig), trig))
+            elif trig and not re.search(r"当|后|时|每|\d|接到|到货|建单|换版|发版|生效|盘点|结账|交接|扫码|停线", trig):
+                add(W, "A-22", "场景「%s」的触发时机「%s」看不出是时间还是事件" % (name, trig))
+            state = cell(r, i_state)
+            if state in ("正常", "在工位上", "良好", "一般", "常态"):
+                add(E, "A-22", "场景「%s」的用户当前状态「%s」是空话：要写手部状态/信号/姿势/光线"
+                    % (name, state))
+
+        for r in p0:
+            name = cell(r, i_name)
+            fall = cell(r, i_fall)
+            if not fall or fall in ("提示用户", "提示", "—", "-", "无"):
+                add(E, "A-23", "P0 场景「%s」的失败兜底是「%s」——上线后现场一定用纸条绕过" % (name, fall))
+            if not cell(r, i_who):
+                add(E, "A-23", "P0 场景「%s」没写受影响角色：谁在等这个结果" % name)
+
+    total = mapped = excluded = pending = 0
+    if find_sec(secs, "覆盖矩阵") is None:
+        add(E, "A-24", "M3 缺「## 覆盖矩阵」节——穷举的判定就是这张矩阵")
+    else:
+        header, rows = grab(find_sec(secs, "覆盖矩阵"), "M3_MATRIX", "A-24", "M3 覆盖矩阵")
+        if header:
+            total, mapped, excluded, pending = check_matrix_counts(gate, header, rows, confirmed_m3)
+
+    if find_sec(secs, "待确认清单") is None:
+        add(E, "A-26", "M3 缺「## 待确认清单」节")
+    else:
+        header, rows = grab(find_sec(secs, "待确认清单"), "M3_PENDING", "A-26", "M3 待确认清单")
+        if header and len(rows) > 7:
+            add(E, "A-26", "待确认清单 %d 条 > 7：倒 20 条给用户，他一条都不会回" % len(rows))
+        i_sug, i_con, i_ans = (col(header, "我给的建议"), col(header, "你不定会怎样"),
+                               col(header, "你的回答"))
+        for r in rows:
+            if not cell(r, i_sug):
+                add(E, "A-26", "待确认项「%s」没给建议：只给问题不给建议，是把判断推回给用户" % cell(r, 1))
+            if not cell(r, i_con):
+                add(E, "A-26", "待确认项「%s」没写『你不定会怎样』" % cell(r, 1))
+            if confirmed_m3 and not cell(r, i_ans):
+                add(E, "A-26", "M3 已确认，但待确认项「%s」的『你的回答』是空的" % cell(r, 1))
+    return scen_rows, p0
+
+
+def check_m4(path, p0_ids):
+    secs = sections(read(path))
+    states_used, machine_states = set(), set()
+    flow_rows, branch_rows = [], []
+    if find_sec(secs, "主流程") is None:
+        add(E, "A-30", "M4 缺「## 主流程」节")
+    else:
+        header, rows = grab(find_sec(secs, "主流程"), "M4_FLOW", "A-30", "M4 主流程表")
+        flow_rows = rows
+        if header and len(rows) < 6:
+            add(E, "A-30", "主流程只有 %d 行，至少 6 行" % len(rows))
+        i_change = col(header, "状态变化")
+        i_batch = col(header, "批量粒度")
+        for r in rows:
+            empties = [COLS["M4_FLOW"][i] for i, c in enumerate(r) if i < 9 and not c]
+            if empties:
+                add(E, "A-30", "主流程第 %s 步有空格：%s" % (cell(r, 0) or "?", "、".join(empties)))
+            ch = cell(r, i_change)
+            if ch and not re.match(r"^\S+\s*→\s*\S+$", ch):
+                add(E, "A-30", "主流程第 %s 步的状态变化「%s」不是 `X → Y`（写「提交后状态更新」推不出按钮可用性）"
+                    % (cell(r, 0), ch))
+            for part in re.split(r"\s*→\s*", ch) if ch else []:
+                if part.strip():
+                    states_used.add(part.strip())
+        if header and rows:
+            i_batch = col(header, "批量粒度")
+            if not any("批" in cell(r, i_batch) for r in rows):
+                add(E, "A-33", "主流程没有任何一步是「批」粒度：制造业流程必然有批量环节")
+            empty_batch = [cell(r, 0) for r in rows if not cell(r, i_batch)]
+            if empty_batch:
+                add(E, "A-33", "主流程第 %s 步的批量粒度为空" % "、".join(empty_batch))
+
+    if find_sec(secs, "分支流程") is not None:
+        header, rows = grab(find_sec(secs, "分支流程"), "M4_BRANCH", "A-32", "M4 分支流程表")
+        branch_rows = rows
+
+    if find_sec(secs, "状态机") is None:
+        add(E, "A-31", "M4 缺「## 状态机」节")
+    else:
+        header, rows = grab(find_sec(secs, "状态机"), "M4_STATE", "A-31", "M4 状态机表")
+        if header and len(rows) < 3:
+            add(E, "A-31", "状态机只有 %d 行，至少 3 个状态迁移" % len(rows))
+        i_state, i_to = col(header, "状态"), col(header, "→ 目标状态")
+        src, dst = set(), set()
+        for r in rows:
+            if cell(r, i_state):
+                src.add(cell(r, i_state))
+            if cell(r, i_to):
+                dst.add(cell(r, i_to))
+        machine_states = src | dst
+        for s in sorted(states_used - machine_states):
+            add(E, "A-31", "主流程里出现状态「%s」，但状态机表里没有——状态集必须闭合" % s)
+        if src - dst and not (src & dst):
+            add(E, "A-31", "状态机存在只进不出的死状态：%s" % "、".join(sorted(src - dst)))
+
+    # A-32：P0 场景必须落在流程里
+    if flow_rows or branch_rows:
+        covered = set()
+        for r in flow_rows + branch_rows:
+            for c in r:
+                covered.update(re.findall(r"S\d+", c))
+        miss = [s for s in p0_ids if s not in covered]
+        if miss:
+            add(E, "A-32", "P0 场景 %s 没有出现在主流程或分支流程里：P0 不上流程，等于没做"
+                % "、".join(miss))
+
+    if find_sec(secs, "断点") is None:
+        add(E, "A-34", "M4 缺「## 断点」节")
+    else:
+        header, rows = grab(find_sec(secs, "断点"), "M4_BREAK", "A-34", "M4 断点表")
+        if header and not rows:
+            add(E, "A-34", "断点表是空的：没有一个断点的流程，说明没想上线后现场怎么绕过")
+        i_bypass = col(header, "上线后用户可能怎么绕过")
+        for r in rows:
+            if not cell(r, i_bypass):
+                add(E, "A-34", "断点第 %s 步没写用户会怎么绕过" % cell(r, 0))
+
+
+def check_m5(path):
+    secs = sections(read(path))
+    if find_sec(secs, "异常清单") is None:
+        add(E, "A-40", "M5 缺「## 异常清单」节")
+        return
+    header, rows = grab(find_sec(secs, "异常清单"), "M5_EXC", "A-40", "M5 异常清单")
+    if not header:
+        return
+    if len(rows) < 12:
+        add(E, "A-40", "异常清单只有 %d 行，12 类每类至少 1 行" % len(rows))
+
+    covered, orphan = set(), []
+    for r in rows:
+        cls = cell(r, 0)
+        hit = classify(cls)
+        if hit:
+            covered.add(hit)
+        else:
+            orphan.append(cls or "(空类别)")
+    miss = [c for c in EXC_ORDER if c not in covered]
+    if miss:
+        add(E, "A-40", "异常清单未覆盖 %d/12 类：%s" % (len(miss), "、".join(miss)))
+    for o in orphan:
+        add(W, "A-40", "异常行类别「%s」归不进 12 类，确认是否重复归类或漏了类别" % o)
+
+    i_impact = col(header, "影响（量化）")
+    i_fix = col(header, "产品处理建议（必须含降级路径）")
+    i_trace = col(header, "对应场景/流程步")
+    vague = 0
+    for r in rows:
+        impact = cell(r, i_impact)
+        if not re.search(r"\d|无法量化", impact):
+            vague += 1
+            if vague <= 3:
+                add(E, "A-41", "影响必须量化（条/分钟/小时/百分数），「%s」不算" % (impact or "(空)"))
+        elif "无法量化" in impact and len(impact) < 12:
+            add(E, "A-41", "写「无法量化」必须在同一格写明原因")
+        fix = cell(r, i_fix)
+        if fix and not re.search(r"手工|手输|先存|暂存|后补|补录|电话|打印|纸质|接受后果|人工|留痕|降级", fix):
+            add(E, "A-42", "处理建议「%s…」没有降级动作：只写「提示用户」等于没设计" % fix[:12])
+    if vague > 3:
+        add(E, "A-41", "共有 %d 行影响没量化" % vague)
+
+    traced = 0
+    for r in rows:
+        trace = cell(r, i_trace)
+        if re.search(r"S\d+|第\s*\d+\s*步", trace):
+            traced += 1
+    if traced < 3:
+        add(E, "A-43", "异常清单里只有 %d 行能追到具体场景或流程步（至少 3 行）" % traced)
+
+    if find_sec(secs, "降级路径汇总") is None:
+        add(W, "A-44", "M5 缺「## 降级路径汇总」节")
+    else:
+        header, drows = grab(find_sec(secs, "降级路径汇总"), "M5_DEGRADE", "A-44", "M5 降级路径汇总表")
+        if header and len(drows) < 3:
+            add(W, "A-44", "降级路径汇总只有 %d 行，至少 3 行" % len(drows))
+        i_fill = col(header, "恢复后怎么补数据")
+        for r in drows:
+            if not cell(r, i_fill):
+                add(W, "A-44", "降级「%s」没写恢复后怎么补数据（补数是研发最关心的）" % cell(r, 0))
+
+
+def check_m6(path, gate):
+    secs = sections(read(path))
+    roles = ["资深研发", "测试负责人", "业务负责人", "现场使用者"]
+    waived = ((gate or {}).get("waived") or {}).get("reviewRoles") or {}
+
+    missing = [r for r in roles if find_sec(secs, r) is None]
+    if missing:
+        add(E, "A-50", "M6 缺角色小节：%s（删节要在该节写 waived + 原因，不许直接删）"
+            % "、".join(missing))
+    any_waived = False
+    for r, cfg in waived.items():
+        if isinstance(cfg, dict) and cfg.get("waived"):
+            any_waived = True
+            if not cfg.get("reason"):
+                add(E, "A-50", "角色「%s」被 waived 但没写原因" % r)
+    for role in roles:
+        blk = find_sec(secs, role)
+        if blk is None:
+            continue
+        if "waived" in blk:
+            any_waived = True
+            if len(re.sub(r"waived.*", "", blk).strip()) < 8:
+                add(E, "A-50", "「%s」被 waived，但没写原因" % role)
+            continue
+        header, rows = grab(blk, "M6_Q", "A-51", "M6 %s 问题表" % role)
+        if not header:
+            continue
+        if len(rows) < 10:
+            add(E, "A-51", "「%s」只有 %d 个问题，要求 ≥10" % (role, len(rows)))
+        i_q = col(header, "问题")
+        for row in rows:
+            q = cell(row, i_q)
+            if not re.search(r"[？?]", q):
+                add(E, "A-51", "「%s」的问题「%s」不是疑问句" % (role, q[:18]))
+            if not (re.search(r"S\d+", q) or re.search(r"P[012]", q) or
+                    re.search(r"待|已|状态", q) or len(q) >= 12):
+                add(E, "A-51", "「%s」的问题「%s」没点名具体对象" % (role, q[:18]))
+            if re.search(r"建议|优化|提升|加强|注意|关注", q) and not re.search(r"[？?]", q):
+                add(E, "A-52", "「%s」写成结论了：「%s」" % (role, q[:18]))
+    if any_waived:
+        add(W, "A-50b", "存在 waived 的角色：已记录在案，风险表里要有对应风险")
+
+    risk = find_sec(secs, "最大 5 个风险")
+    if risk is None:
+        add(E, "A-53", "M6 缺「## 最大 5 个风险」节")
+    else:
+        header, rows = grab(risk, "M6_RISK", "A-53", "M6 风险表")
+        if header and len(rows) != 5:
+            add(E, "A-53", "风险表恰好 5 行，实际 %d 行" % len(rows))
+        i_when = col(header, "上线后多久会爆")
+        for r in rows:
+            w = cell(r, i_when)
+            if not re.search(r"第\s*[\d一二三四五六七八九十]+\s*(次|天|周|个月|批)|上线即爆|"
+                             r"\d+\s*(天|周|个月|小时)|第一次|首次", w):
+                add(E, "A-53", "「上线后多久会爆」必须是时间量（第 N 次 / N 天 / 第一次月结），"
+                               "实际写「%s」" % (w or "(空)"))
+
+    concl = find_sec(secs, "结论")
+    if concl is None:
+        add(E, "A-54", "M6 缺「## 结论」节")
+    else:
+        if not re.search(r"不能开工|能开工", concl):
+            add(E, "A-54", "结论必须是「能开工 / 不能开工」二选一，不许写「基本可行，注意风险」")
+        items = list_items(concl)
+        if items != 3:
+            add(E, "A-54", "结论下的前置事项要恰好 3 条，实际 %d 条" % items)
+
+
+def classify(cls):
+    cls = (cls or "").strip()
+    for name in EXC_ORDER:          # 先精确，避免「历史数据兼容」被判成「数据」
+        if cls == name:
+            return name
+    for name in EXC_ORDER:
+        if name in cls:
+            return name
+    best = None
+    for name, kws in EXC_CLASSES:
+        for kw in kws:
+            if kw in cls and (best is None or len(kw) > best[1]):
+                best = (name, len(kw))
+    return best[0] if best else None
+
+
+# ---------------------------------------------------------------- 通用判据
+def check_common(d, gate, files, stage=0):
+    """跨阶段 6 条：A-60 / A-60b / A-61 / A-62 / A-63 / A-64。
+
+    --stage 1 与 --stage 2 都必须调用本函数（否则这 6 条掉缝里）；
+    内部只按 stage 收窄「查哪几步」，不跳过任何一条判据。
+    """
+    want = {s["no"] for s in steps_of(stage)}
+    declared = {x.get("no"): x for x in (gate.get("steps") or [])}
+
+    # A-60 虚报进度
+    for no in sorted(want):
+        st = declared.get(no) or {}
+        if st.get("status") in ("done", "skipped") and not os.path.isfile(
+                os.path.join(d, st.get("file") or "")):
+            add(E, "A-60", "第 %s 步标为 %s，但 %s 不存在（虚报进度）"
+                % (no, st.get("status"), st.get("file")))
+
+    # A-60b 主表行数登记是否与文件一致（偏差 >20% 才报，容忍手工调整）
+    for st in steps_of(stage):
+        p = os.path.join(d, st["file"])
+        n = (declared.get(st["no"]) or {}).get("rows")
+        if not os.path.isfile(p) or not isinstance(n, int) or n <= 0:
+            continue
+        real = primary_rows(sections(read(p)), st["no"])
+        if real and abs(n - real) / float(real) > 0.20:
+            add(W, "A-60b", "%s 登记 %d 行，实际主表 %d 行（偏差 >20%%）：rows 是给人快速判断进度的，"
+                             "差太远就失去参考价值" % (st["file"], n, real))
+
+    # A-61 分步痕迹（只在本段内比：跨段先后由 A-25 第⑤重兜）
+    mt = [(no, mtime_aware(os.path.join(d, (declared.get(no) or {}).get("file") or "")))
+          for no in sorted(want)
+          if os.path.isfile(os.path.join(d, (declared.get(no) or {}).get("file") or ""))]
+    mt.sort()
+    for i in range(1, len(mt)):
+        if mt[i][1] < mt[i - 1][1]:
+            add(W, "A-61", "第 %s 步的文件比第 %s 步更早落盘：一次写完，等于没分步"
+                % (mt[i][0], mt[i - 1][0]))
+            break
+
+    # A-62/63/64 按本段已有文件遍历；A-63 的词表按 stage 换表
+    table = OUT_OF_SCOPE[stage] if stage in OUT_OF_SCOPE else OUT_OF_SCOPE[1]
+    for f in files:
+        txt = read(os.path.join(d, f))
+        hits = [w for w in FORBIDDEN_PHRASES if w in txt]
+        if hits:
+            add(E, "A-62", "%s 出现含糊词：%s" % (f, "、".join(hits)))
+        hits = [w for w in table if w in txt]
+        if hits:
+            add(E, "A-63", "%s 越界到本段不该碰的层：出现 %s（本段词表：%s）"
+                % (f, "、".join(hits), "/".join(table)))
+        hits = [w for w in EMPTY_WORDING if w in txt]
+        if hits:
+            add(E, "A-64", "%s 出现空话：%s" % (f, "、".join(hits)))
+
+
+# ---------------------------------------------------------------- 主流程
+def check(d, stage=0):
+    """stage=0 全量；1 = M1~M3；2 = M4~M6。跨阶段 6 条始终跑（见 check_common）。"""
+    want = steps_of(stage)
+    files = [s["file"] for s in want]
+    gate = load_state(d)
+    if gate is None:
+        return
+
+    if gate.get("stateVersion") != STATE_VERSION:
+        add(E, "A-60", "stateVersion 必须为 %s，实际 %r" % (STATE_VERSION, gate.get("stateVersion")))
+
+    declared = {st.get("no"): st for st in (gate.get("steps") or [])}
+    for st in want:
+        if st["no"] not in declared:
+            add(E, "A-60", "_state.json 的 steps 未登记第 %d 步（%s）" % (st["no"], st["file"]))
+        p = os.path.join(d, st["file"])
+        if not os.path.isfile(p):
+            if (declared.get(st["no"]) or {}).get("status") in ("done", "skipped"):
+                add(E, "A-60", "第 %d 步标为 done，但 %s 不存在（虚报进度）" % (st["no"], st["file"]))
+            else:
+                add(E, "A-00", "第 %d 步 %s 缺 %s" % (st["no"], st["title"], st["file"]))
+            continue
+        secs = sections(read(p))
+        for kw in st["secs"]:
+            if find_sec(secs, kw) is None:
+                add(E, "A-1x", "%s 缺必需小节「## %s」" % (st["file"], kw))
+            elif len(find_secs(secs, kw)) > 1:
+                add(W, "A-1x", "%s 有多个小节命中「%s」：解析只取第一个" % (st["file"], kw))
+
+    existing = [f for f in files if os.path.isfile(os.path.join(d, f))]
+    if len(existing) < len(want):
+        label = {0: "六份", 1: "第 1 段三份（M1~M3）", 2: "第 2 段三份（M4~M6）"}[stage]
+        add(E, "A-00", "%s 产物不齐：已有 %d/%d 份（%s）"
+            % (label, len(existing), len(want), "、".join(existing) or "无"))
+
+    # 卡点 M1 / M6（WARN 级）；M1 属第 1 段，M6 属第 2 段
+    gates = [("M1", "M1（第 1 步：真问题方向）"), ("M6", "M6（第 6 步：结论被业务方看过）")]
+    if stage == 1:
+        gates = gates[:1]
+    elif stage == 2:
+        gates = gates[1:]
+    for mid, label in gates:
+        c = gate_confirm(gate, mid)
+        if not c.get("confirmed"):
+            add(W, "A-25b" if mid == "M1" else "A-25c", "%s 未确认（不拦，但要在交付里说明）" % label)
+        elif not c.get("by") or not c.get("at"):
+            add(W, "A-25b" if mid == "M1" else "A-25c", "%s 已确认但缺 by/at：无签署人的确认等于没确认" % label)
+
+    if stage in (0, 1):
+        if os.path.isfile(os.path.join(d, "M1-problem.md")):
+            check_m1(os.path.join(d, "M1-problem.md"))
+        if os.path.isfile(os.path.join(d, "M2-roles.md")):
+            check_m2(os.path.join(d, "M2-roles.md"))
+
+    confirmed_m3 = check_gate_m3(d, gate) if stage in (0, 1) else False
+
+    # M3 是第 2 段的输入：p0_ids 必须读到，否则 A-32 无从判
+    p0_ids = []
+    if os.path.isfile(os.path.join(d, "M3-scenarios.md")):
+        scen, p0 = check_m3(os.path.join(d, "M3-scenarios.md"), gate, confirmed_m3) \
+            if stage in (0, 1) else (None, scenarios_p0(d))
+        p0_ids = [cell(r, 0) for r in p0 if cell(r, 0)]
+
+    if stage in (0, 2):
+        if os.path.isfile(os.path.join(d, "M4-flows.md")):
+            check_m4(os.path.join(d, "M4-flows.md"), p0_ids)
+        if os.path.isfile(os.path.join(d, "M5-exceptions.md")):
+            check_m5(os.path.join(d, "M5-exceptions.md"))
+        if os.path.isfile(os.path.join(d, "M6-review.md")):
+            check_m6(os.path.join(d, "M6-review.md"), gate)
+
+    if stage in (0, 1):
+        check_gate_vs_m3(d, gate)
+        check_decision_counts(gate)
+    check_common(d, gate, existing, stage)
+
+    # A-66（移植自 check_gate 的 G-10）：proto 的写入时间早于出口确认 = 事后补签。
+    # 这条挡不住「改了内容」（那是 hash 的活），专挡「先画完原型再回头补分析文档」。
+    if stage in (0, 2):
+        check_handoff_time(d, gate)
+
+    # 未解决待确认项（M4 存在即判，两段都会跑到）
+    for q in (gate.get("openQuestions") or []):
+        if q.get("status") == "open" and confirmed_m3 and os.path.isfile(os.path.join(d, "M4-flows.md")):
+            add(E, "A-24", "openQuestions 的「%s」还开着，M4 已经开写：确认前必须 resolved 或 assumed"
+                % q.get("id"))
+
+
+def check_handoff_time(d, gate):
+    proto = gate.get("protoFile") or ""
+    if not proto:
+        found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
+        proto = found[0] if len(found) == 1 else ""
+    ppath = os.path.join(d, proto) if proto else ""
+    if not (proto and os.path.isfile(ppath)):
+        return
+    c = gate_confirm(gate, "M6")
+    at = parse_time(c.get("at"))
+    if not at:
+        if not c.get("confirmed"):
+            add(W, "A-66", "M6 未确认：无法判断 %s 是不是在确认之后落的契约（不拦，但交付里要说）" % proto)
+        return
+    pm = mtime_aware(ppath)
+    if pm < at:
+        add(E, "A-66", "%s 的写入时间早于 M6 确认时间 %s：属事后补签"
+                       "（原型/契约先做完，再回头补分析文档）" % (proto, c.get("at")))
+
+
+def scenarios_p0(d):
+    """第 2 段只读 M3 的 P0 编号，不重复跑 M3 的判据（那是第 1 段的闸门）。"""
+    p = os.path.join(d, "M3-scenarios.md")
+    if not os.path.isfile(p):
+        return []
+    secs = sections(read(p))
+    blk = find_sec(secs, "场景表")
+    if blk is None:
+        return []
+    header, rows = grab(blk, "M3_SCEN", "A-32", "M3 场景表")
+    i_pri = col(header, "优先级")
+    return [r for r in rows if cell(r, i_pri).upper().startswith("P0")]
+
+
+
+def status(d):
+    gate = load_state(d)
+    if gate is None:
+        return 2
+    print("分析进度：%s（%s）" % (gate.get("product") or "(未命名)", d))
+    cur = gate.get("current") or {}
+    print("stateVersion %s · 当前第 %s 段 · 当前步 %s（%s）"
+          % (gate.get("stateVersion"), gate.get("stage", "?"),
+             cur.get("step", "?"), cur.get("file", "?")))
+    print("=" * 64)
+    print(pad("段", 4) + pad("步", 4) + pad("主题", 12) + pad("文件", 20)
+          + pad("状态", 11) + pad("行数", 6) + "sha256")
+    print("-" * 64)
+    for st in STEPS:
+        g = next((x for x in (gate.get("steps") or []) if x.get("no") == st["no"]), {})
+        p = os.path.join(d, st["file"])
+        rows = 0
+        if os.path.isfile(p):
+            rows = primary_rows(sections(read(p)), st["no"])
+        h = (gate.get("artifacts") or {}).get(st["file"]) or artifact_hash(p) or "—"
+        print(pad(str(st["stage"]), 4) + pad(str(st["no"]), 4) + pad(st["title"], 12)
+              + pad(st["file"], 20) + pad(g.get("status") or "?", 11)
+              + pad(str(rows) if rows else "—", 6) + str(h))
+    print("-" * 64)
+
+    conf = gate.get("confirmations") or {}
+    for mid, label, strict in (("M1", "第 1 步 真问题方向", False),
+                               ("M3", "第 3 步 场景与流程（硬闸门）", True),
+                               ("M6", "第 6 步 结论交付", False)):
+        c = conf.get(mid) or {}
+        if mid == "M3":
+            m3 = os.path.join(d, "M3-scenarios.md")
+            cur = scene_hash(read(m3)) if os.path.isfile(m3) else ""
+            stale = (c.get("contentHash") or "") and c.get("contentHash") != cur
+            state = "已确认" if c.get("confirmed") else "未确认"
+            if stale:
+                state = "已确认，但场景表已改（hash 对不上）"
+        else:
+            state = "已确认" if c.get("confirmed") else "未确认"
+        tail = "" if strict else "（不拦）"
+        print("卡点 %-3s %-26s %s%s" % (mid, label, state, tail))
+
+    opens = [q for q in (gate.get("openQuestions") or []) if q.get("status") == "open"]
+    print("-" * 64)
+    print("待确认 %d 条：%s" % (len(opens), "、".join(q.get("id", "?") for q in opens) or "无"))
+
+    nxt = next((st for st in STEPS
+                if (next((x for x in (gate.get("steps") or []) if x.get("no") == st["no"]), {})
+                    .get("status") not in ("done",))), None)
+    if not (conf.get("M3") or {}).get("confirmed") and nxt and nxt["no"] > 3:
+        print("下一步：M3 未过，回第 3 步让用户确认场景（不许写 M4）")
+    elif nxt:
+        print("下一步：做第 %d 步 %s（%s）" % (nxt["no"], nxt["title"], nxt["file"]))
+    else:
+        print("下一步：六步已走完，跑一次校验再交付")
+    return 0
+
+
+def print_spec():
+    """把 SPEC 打成 markdown 表：文档里的数字以这里为准，别手抄。"""
+    total = sum(len(v) for _, _, v in DIMS)
+    print("## 维度（%d 维 / 总格数 %d）\n" % (len(DIMS), total))
+    print("| 编号 | 族名 | 格数 | 取值 |")
+    print("|---|---|---|---|")
+    for code, name, vals in DIMS:
+        print("| %s | `%s` | %d | %s |" % (code, name, len(vals), " / ".join(vals)))
+    print("\n## 异常（%d 类）\n" % len(EXC_CLASSES))
+    print("、".join(n for n, _ in EXC_CLASSES))
+    print("\n## 表格列名（逐字，顺序敏感）\n")
+    for k, cols in COLS.items():
+        print("- `%s`：%s" % (k, " | ".join(cols)))
+    return 0
+
+
+def do_hash(d):
+    p = os.path.join(d, "M3-scenarios.md")
+    if not os.path.isfile(p):
+        print("找不到 %s" % p)
+        return 2
+    print(scene_hash(read(p)))
+    return 0
+
+
+def init(d, product, stage=0):
+    """起骨架。stage=1 只出 M1~M3，stage=2 只出 M4~M6，0 出六份。"""
+    if not os.path.isdir(TEMPLATES):
+        print("找不到模板目录：%s" % TEMPLATES)
+        return 2
+    os.makedirs(os.path.join(d, "_draft"), exist_ok=True)
+    for st in steps_of(stage):
+        src = os.path.join(TEMPLATES, st["file"])
+        dst = os.path.join(d, st["file"])
+        if os.path.isfile(dst):
+            continue
+        if os.path.isfile(src):
+            shutil.copyfile(src, dst)
+        else:
+            with open(dst, "w", encoding="utf-8") as f:
+                f.write("# M%d %s\n\n" % (st["no"], st["title"]))
+                for kw in st["secs"]:
+                    f.write("## %s\n\n（待填）\n\n" % kw)
+    sp = os.path.join(d, STATE_FILE)
+    gp = os.path.join(d, LEGACY_FILE)
+    if not os.path.isfile(sp) and os.path.isfile(gp):
+        load_state(d)                       # 触发一次升级，打印提示
+    elif not os.path.isfile(sp):
+        now = datetime.now().astimezone().replace(microsecond=0).isoformat()
+        state = {
+            "stateVersion": STATE_VERSION,
+            "product": product or "（待填）",
+            "createdAt": now,
+            "updatedAt": now,
+            "stage": stage or 1,
+            "current": {"step": 1, "file": "M1-problem.md", "status": "pending"},
+            "steps": [{"no": s["no"], "stage": s["stage"], "key": s["key"], "file": s["file"],
+                       "status": "pending", "doneAt": None, "rows": 0} for s in STEPS],
+            "nonGoals": [],
+            "scale": {"records": 0, "dailyNew": 0, "batchSize": [1, 1], "note": ""},
+            "confirmations": {
+                "M1": {"confirmed": False, "by": None, "at": None, "quote": None,
+                       "contentHash": None, "decision": None},
+                "M3": {"confirmed": False, "by": None, "at": None, "quote": None,
+                       "contentHash": None, "decision": None},
+                "M6": {"confirmed": False, "by": None, "at": None, "quote": None,
+                       "contentHash": None, "decision": None},
+            },
+            "waived": {"reviewRoles": {"fieldUser": {"waived": False, "reason": None}}},
+            "matrix": {"enabledDims": [c for c, _, _ in DIMS], "totalCells": 0,
+                       "mapped": 0, "excluded": 0, "pending": 0},
+            "openQuestions": [],
+            "artifacts": {},
+        }
+        derive(state, d)
+        with open(sp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+    n = len(steps_of(stage))
+    print("已生成骨架：%s（%d 份文档 + _state.json + _draft/）" % (d, n))
+    print("填完后跑：python3 %s %s --stage %d"
+          % (os.path.join(SUITE, "bin", "check_analysis.py"), d, stage or 1))
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 2
+
+    stage = 0
+    if "--stage" in argv:
+        i = argv.index("--stage")
+        if i + 1 >= len(argv):
+            print("--stage 需要一个值：1 / 2 / all")
+            return 2
+        v = argv[i + 1].lower()
+        stage = 0 if v == "all" else int(v) if v in ("1", "2") else -1
+        if stage < 0:
+            print("--stage 只认 1 / 2 / all")
+            return 2
+
+    if argv[0] == "--init":
+        prod = ""
+        if "--product" in argv:
+            i = argv.index("--product")
+            if i + 1 < len(argv):
+                prod = argv[i + 1]
+        skip = {prod} | ({argv[argv.index("--stage") + 1]}
+                         if "--stage" in argv and argv.index("--stage") + 1 < len(argv) else set())
+        rest = [a for a in argv[1:] if not a.startswith("--") and a not in skip]
+        d = rest[0] if rest else "analysis/new"
+        return init(d, prod, stage)
+
+    if "--spec" in argv:
+        return print_spec()
+
+    args = [a for a in argv if not a.startswith("--")]
+    # 跳过 --stage / --product 的取值，别把它当成目录
+    vals = set()
+    for flag in ("--stage", "--product"):
+        if flag in argv:
+            i = argv.index(flag)
+            if i + 1 < len(argv):
+                vals.add(argv[i + 1])
+    args = [a for a in args if a not in vals]
+    if not args:
+        print(__doc__)
+        return 2
+    d = args[0]
+    if not os.path.isdir(d):
+        print("目录不存在：%s" % d)
+        return 2
+
+    if "--status" in argv:
+        return status(d)
+    if "--hash" in argv:
+        return do_hash(d)
+    if "--upgrade" in argv:
+        state = load_state(d)
+        return 0 if state else 2
+
+    check(d, stage)
+    errors = [i for i in issues if i[0] == E]
+    warns = [i for i in issues if i[0] == W]
+    if "--quiet" not in argv:
+        scope = {0: "全量 46 条", 1: "第 1 段 24 条 + 跨阶段 6 条",
+                 2: "第 2 段 16 条 + 跨阶段 6 条"}[stage]
+        print("分析校验：%s（%s）" % (d, scope))
+        print("-" * 72)
+        for level, code, msg in issues:
+            print("[%s] %-6s %s" % (level, code, msg))
+        if not issues:
+            print("[OK   ] PASS   %s产物齐全，判据全绿"
+                  % {0: "六份", 1: "第 1 段三份", 2: "第 2 段三份"}[stage])
+        print("-" * 72)
+    print("结果：ERROR=%d  WARN=%d  %s"
+          % (len(errors), len(warns), "放行" if not errors else "拦截"))
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
