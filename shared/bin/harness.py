@@ -130,7 +130,7 @@ STOPWORDS = ["把", "这单", "这个", "那个", "这些", "那些", "的", "�
              "一个", "一下", "清楚", "分析", "需求", "整个", "全部", "还", "再", "就",
              "都", "也", "开发", "交付", "输出", "出来", "什么", "怎么", "如何"]
 
-FLAGS = {"--force", "--auto", "--md", "--done", "--force-unblock", "-h", "--help"}
+FLAGS = {"--force", "--auto", "--md", "--done", "--force-unblock", "--brief", "-h", "--help"}
 
 
 # ------------------------------------------------------------------ 小工具
@@ -566,16 +566,29 @@ def cmd_next(opts):
     if booted is None:
         return rc
     d, p, contract, state = booted
-    print_injection(contract, state, jread(p), d)
+    print_injection(contract, state, jread(p), d, brief=bool(opts.get("--brief")))
     return 0
 
 
-def print_injection(contract, state, rows, d=None):
+def print_injection(contract, state, rows, d=None, brief=False):
     """规格 §7。目标必须是原句，不许摘要。"""
     plan = contract.get("plan") or []
     done = [t["id"] for t in plan if t.get("status") == "done"]
     cur = state.get("next") or first_pending(contract)
     task = next((t for t in plan if t["id"] == cur), None)
+
+    if brief:
+        # 3 行紧凑块，给模型**贴进回复正文**用。
+        # 对话任务列表（Task 工具）依赖宿主 UI，被 skill 调用时多半不显示；
+        # 进度要让人看见，只能落在文字里。
+        print("── %d/%d %s" % (len(done), len(plan), "─" * 30))
+        print(progress_line(plan, done, cur, indent=""))
+        if task:
+            print("做 %s %s → %s ｜ 账本 %d 步"
+                  % (task["id"], task["title"], dw_text(task), len(rows)))
+        else:
+            print("规划已走完，跑 close 收尾 ｜ 账本 %d 步" % len(rows))
+        return
 
     print("── 本轮任务 ─────────────────────────────")
     print("目标  %s" % contract.get("goal"))
