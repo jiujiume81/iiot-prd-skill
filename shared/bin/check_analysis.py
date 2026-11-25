@@ -434,9 +434,18 @@ def derive(state, d):
         stages["3"] = {"artifacts": {f: artifact_hash(os.path.join(d, f)) for f in outs}}
     # 只导三件。P1 不进来：它已经在 M3 的优先级列里，再复制一份进 export 就是两份事实，
     # M3 改一处、export 忘一处必漂（A-35 直接从 M3 的 P1 行找下落）。
+    # demandType 由脚本从 M1 原文算出来，不继承人写的值：
+    # 本函数每次都会重写 export，人写的字段必被覆盖（cleanHash 就是这么丢的）。
+    # 事实源头是 M1 那一行，derive 只负责把它搬到 export 给 02 用。
+    _dt = ""
+    _m1 = os.path.join(d, "M1-problem.md")
+    if os.path.isfile(_m1):
+        _mm = re.search(r"需求类型[:：]\s*(AI\s*型|非\s*AI\s*型)", read(_m1))
+        _dt = _mm.group(1) if _mm else ""
     stages["1"]["export"] = {"p0": _scene_ids_by_priority(d, "P0"),
                              "roles": _roles(d),
-                             "openQuestions": [q.get("id") for q in (state.get("openQuestions") or [])]}
+                             "openQuestions": [q.get("id") for q in (state.get("openQuestions") or [])],
+                             "demandType": _dt}
     if proto:
         stages["2"]["export"] = {"proto": proto,
                                  "artifacts": {s["file"]: artifact_hash(os.path.join(d, s["file"]))
@@ -1360,6 +1369,9 @@ def check(d, stage=0):
 
     confirmed_m3 = check_gate_m3(d, gate) if stage in (0, 1) else False
 
+    if stage in (0, 1):
+        check_prd_stage1(d, gate)
+
     # M3 是第 2 段的输入：p0_ids 必须读到，否则 A-32 无从判
     p0_ids = []
     if os.path.isfile(os.path.join(d, "M3-scenarios.md")):
@@ -1375,7 +1387,7 @@ def check(d, stage=0):
         if os.path.isfile(os.path.join(d, "M6-review.md")):
             check_m6(os.path.join(d, "M6-review.md"), gate)
         check_p1_disposition(d)
-        check_prd_doc(d, gate)
+        check_prd_stage2(d, gate)
 
     if stage in (0, 1):
         check_gate_vs_m3(d, gate)
@@ -1400,37 +1412,85 @@ def check(d, stage=0):
 # 02 的对外交付物是 PRD.md（评审/开发/测试看这一份），M4/M5/M6 是底稿。
 # 十节骨架取自《AI-PRD 模板拆解》，另加制造业三件套——那份模板自己承认缺这三样。
 PRD_KIT = [("5.1", "权限矩阵"), ("5.2", "状态机"), ("5.3", "字段字典")]
+PRD_SECS = "一二三四五六七八九十"
+PRD_PLACEHOLDER = "第 2 段填"
 
 
-def check_prd_doc(d, gate):
-    """A-69：PRD.md 存在、十节齐、第五节七列、制造业三件套在、命令编号不造假。"""
+def _prd_section(text, num):
+    """取某一节的正文（不含标题行）。按编号前缀切，容忍标题文字被改。"""
+    i = PRD_SECS.find(num)
+    nxt = PRD_SECS[i + 1] if i + 1 < len(PRD_SECS) else ""
+    pat = (r"^#{1,4}\s*%s、.*?(?=^#{1,4}\s*%s、|\Z)" % (num, nxt)) if nxt \
+        else (r"^#{1,4}\s*%s、.*" % num)
+    m = re.search(pat, text, re.M | re.S)
+    if not m:
+        return None
+    seg = m.group(0)
+    return seg.split("\n", 1)[1] if "\n" in seg else ""
+
+
+def check_prd_stage1(d, gate):
+    """A-69（01 出口）：骨架齐、前三节写实、四~十 必须留占位、需求类型已声明。
+
+    第四~十节由 01 写实是越界：01 手里没有 proto，写流程/功能/字段只能是猜，
+    而 02 会把猜出来的结构当既定事实继承——这和 A-67 管的是同一类病。
+    """
     p = os.path.join(d, "PRD.md")
     if not os.path.isfile(p):
-        add(E, "A-69", "02 出口缺 PRD.md：它是本段唯一对外交付物——M4/M5/M6 是底稿，评审不看它们")
+        add(E, "A-69", "01 出口缺 PRD.md：它是两段共同的对外交付物——01 起骨架、02 补全")
+        return
+    text = read(p)
+    for sec in PRD_SECS:
+        if not re.search(r"^#{1,4}\s*%s、" % sec, text, re.M):
+            add(E, "A-69", "PRD.md 缺第「%s」节标题：十节要一次建齐，否则 02 以为只有前面几节" % sec)
+    for sec in "一二三":
+        body = _prd_section(text, sec) or ""
+        if PRD_PLACEHOLDER in body or len(body.strip()) < 30:
+            add(E, "A-69", "PRD.md 第「%s」节没写实：这是 01 该交的三节之一（内容 <30 字或仍是占位）" % sec)
+    # 时点开关：02 已签收的项目回跑 --stage 1，四~十 写实是合法的（那是 02 补的）。
+    # 和 A-67 同一条规矩——同一个文件在不同时点有两种合法形态，判据必须知道"现在轮到谁"。
+    sealed2 = ((gate.get("stages") or {}).get("2") or {}).get("sealed")
+    if not sealed2:
+        for sec in "四五六七八九十":
+            body = _prd_section(text, sec) or ""
+            if body.strip() and PRD_PLACEHOLDER not in body:
+                add(E, "A-69", "PRD.md 第「%s」节被 01 写实了：四~十 是 02 的活（流程/功能/数据/"
+                    "异常/指标/阶段/待确认），01 手里没有 proto，写了只能是猜" % sec)
+                break
+    m1 = os.path.join(d, "M1-problem.md")
+    if os.path.isfile(m1) and not re.search(r"需求类型[:：]\s*(AI\s*型|非\s*AI\s*型)", read(m1)):
+        add(E, "A-69", "M1 没写「需求类型：AI 型 / 非 AI 型」：02 靠它决定第六节写评测集还是数据校验")
+
+
+def check_prd_stage2(d, gate):
+    """A-70（02 出口）：四~十 全部写实、无占位残留、七列齐、三件套在、命令不造假、类型口径对。"""
+    p = os.path.join(d, "PRD.md")
+    if not os.path.isfile(p):
+        add(E, "A-70", "02 出口缺 PRD.md：01 起的骨架必须在同一个文件上补完，不许另写一份")
         return
     text = read(p)
 
-    # 十节：只认编号前缀，不认标题文字。标题可以按产品改，编号不许丢。
-    for sec in "一二三四五六七八九十":
+    for sec in PRD_SECS:
         if not re.search(r"^#{1,4}\s*%s、" % sec, text, re.M):
-            add(E, "A-69", "PRD.md 缺第「%s」节：十节是对外评审的最小骨架，少一节就有一处没人问" % sec)
+            add(E, "A-70", "PRD.md 缺第「%s」节" % sec)
 
-    # 第五节七列：缺列 = 测试转不成用例。
-    # 必须剔掉标题行再判——`## 五、功能需求与验收标准` 这个标题自己就含「验收标准」，
-    # 拿整段匹配等于判据被自己的标题喂饱（与 sections() 剔 `>` 引用块同一个坑）。
-    m = re.search(r"^#{1,4}\s*五、.*?(?=^#{1,4}\s*六、)", text, re.M | re.S)
-    seg = m.group(0) if m else ""
-    body = seg.split("\n", 1)[1] if "\n" in seg else ""
+    # 占位没补 = 02 交的是空壳
+    stub = [s for s in "四五六七八九十" if PRD_PLACEHOLDER in (_prd_section(text, s) or "")]
+    if stub:
+        add(E, "A-70", "PRD.md 还有占位没补：第 %s 节仍是「第 2 段填」——02 的活没干完"
+            % "、".join(stub))
+
+    # 第五节七列：必须剔掉标题行再判（`## 五、功能需求与验收标准` 标题里就有「验收标准」）
+    body5 = _prd_section(text, "五") or ""
     for col in ("触发条件", "输入", "输出", "异常", "验收标准"):
-        if col not in body:
-            add(E, "A-69", "PRD.md 第五节缺列「%s」：七列缺一列，测试就转不成用例" % col)
+        if col not in body5:
+            add(E, "A-70", "PRD.md 第五节缺列「%s」：七列缺一列，测试就转不成用例" % col)
 
-    # 制造业三件套：WARN 不拦。确实不适用的产品，在 M6 写明理由即可。
     for k, name in PRD_KIT:
         if k not in text and name not in text:
-            add(W, "A-69", "PRD.md 未写「%s」：中后台评审必问这三样；确实没有就在 M6 写明理由" % name)
+            add(W, "A-70", "PRD.md 未写「%s」：中后台评审必问；确实没有就在 M6 写明理由" % name)
 
-    # 命令编号必须真存在：PRD 里的 cap-xxx 回查 proto，不许凭空编
+    # 命令编号回查 proto：PRD 不许凭空编命令
     proto = gate.get("protoFile") or ""
     if not proto:
         found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
@@ -1440,15 +1500,32 @@ def check_prd_doc(d, gate):
         try:
             ids = {c.get("id") for c in (json.loads(read(ppath)).get("capabilities") or [])}
         except Exception:
-            return
-        ghost = sorted(set(re.findall(r"cap-[a-z0-9][a-z0-9-]*", text)) - ids)
-        if ghost:
-            add(E, "A-69", "PRD.md 提到契约里没有的命令：%s。PRD 不许凭空编命令——先加进 "
-                "proto.capabilities 再写" % "、".join(ghost[:6]))
+            ids = None
+        if ids is not None:
+            ghost = sorted(set(re.findall(r"cap-[a-z0-9][a-z0-9-]*", text)) - ids)
+            if ghost:
+                add(E, "A-70", "PRD.md 提到契约里没有的命令：%s。PRD 不许凭空编命令——先加进 "
+                    "proto.capabilities 再写" % "、".join(ghost[:6]))
+
+    # 类型口径：AI 型要有评测，非 AI 型不许出现评测集（WARN，两向都只提醒）
+    # 类型从 M1 原文解析，不读 stages["1"].export.demandType——
+    # 那个字段由 derive() 从产物重算，人写的值会被冲掉（与 cleanHash 被覆盖同一个坑）。
+    # 事实的源头是 M1 里那行声明，判据只认源头。
+    dt = ""
+    m1 = os.path.join(d, "M1-problem.md")
+    if os.path.isfile(m1):
+        mm = re.search(r"需求类型[:：]\s*(AI\s*型|非\s*AI\s*型)", read(m1))
+        dt = mm.group(1) if mm else ""
+    body6 = _prd_section(text, "六") or ""
+    if "AI" in dt and "非" not in dt:
+        if "评测" not in body6 and "样本" not in body6:
+            add(W, "A-70", "需求类型是 AI 型，第六节却没写评测集与通过条件：上线后无法验收")
+    elif "非" in dt:
+        if "评测集" in body6:
+            add(W, "A-70", "需求类型是非 AI 型，第六节却写了评测集：评审会问模型在哪、谁训的")
 
     # 已知边界（不实现）：proto.capabilities 没有 priority 字段，做不了
-    # "P0 命令必须全部出现在 PRD" 的正向检查。要补得先给 capability 加 priority，
-    # 那是 schema 变更，不在本轮。
+    # "P0 命令必须全部出现在 PRD" 的正向检查。要补得先给 capability 加 priority。
 
 
 # ---------------------------------------------------------------- A-67 语义半边纯净度
