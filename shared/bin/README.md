@@ -32,7 +32,7 @@
 
 | 参数 | 语义 | 跳过什么 | 输出是否声明 |
 |---|---|---|---|
-| `check_analysis --stage 1` | 只查第 1 段 24 条 + 跨阶段 6 条 | 第 2 段的 20 条 | 标题行打印「第 1 段 24 条 + 跨阶段 6 条」 |
+| `check_analysis --stage 1` | 只查第 1 段 24 条 + 跨阶段 6 条 | 第 2 段的 21 条 | 标题行打印「第 1 段 24 条 + 跨阶段 6 条」 |
 | `check_analysis --stage 2` | 只查第 2 段 20 条 + 跨阶段 6 条 | 第 1 段的 24 条 | 同上 |
 | `check_contract --half req` | 02 出口 | 10 条页面/渲染向判据（`SKIP_IN_REQ`） | 结果行上方逐条打印被跳过的编号 |
 | `check_contract --half render` | 只查渲染层 | 8 条需求语义判据（`SKIP_IN_RENDER`） | 同上 |

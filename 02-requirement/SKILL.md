@@ -35,11 +35,11 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 | 项 | 内容 |
 |---|---|
 | **入口读什么** | `M1-problem.md`（引用不重抄）、`M2-roles.md`、`M3-scenarios.md`、`_state.json` 的 `stages["1"].export`（`p0` / `roles` / `openQuestions`）；P1 清单不从这里拿，直接读 M3 的优先级列；输入是 Demo 或旧系统时另读 `05-demo-reverse` |
-| **出口写什么** | `M4-flows.md`、`M5-exceptions.md`、`M6-review.md`、`{产品}.proto.json` 的**需求半边**、`slices.json`、`_state.json` 的 `stages["2"]` |
+| **出口写什么** | `M4-flows.md`、`M5-exceptions.md`、`M6-review.md`、**`PRD.md`（对外交付物）**、`{产品}.proto.json` 的**需求半边**、`slices.json`、`_state.json` 的 `stages["2"]` |
 | **卡点** | ① M6 评审签署（WARN，旧称 A2）；② `check_analysis --stage 2` 全绿；③ `check_contract --half req` 全绿。**三个都过才算交付** |
 | **下游拿它干什么** | 03 只读 `{产品}.proto.json`。它看不到 M4/M5/M6 的推理过程，所以需求半边里每个元素都带 `srcRef` 回指来源，03 有疑问时按回指找人，不许就地改 |
 
-### 四步
+### 五步
 
 | 步 | 做什么 | 产物 | 卡点 |
 |---|---|---|---|
@@ -47,6 +47,7 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 | **S5** | 异常 12 类（软件 8 + 外设硬件 / 追溯断链 / 标准版本 / 工艺配方）、影响量化、降级四件套、补数口径 | `M5-exceptions.md` | — |
 | **S6** | 四角色各 ≥10 问（研发 / 测试 / 业务 / **现场使用者**）、风险恰 5 条、结论二选一 | `M6-review.md` | M6 签署 |
 | **S7** | 落契约：EARS、命令矩阵、字段主档、数据源、业务规则、决策项、切片 | `{产品}.proto.json` + `slices.json` | `--half req` 绿 |
+| **S8** | 组装 `PRD.md`：十节正文 + 制造业三件套（权限矩阵 / 状态机 / 字段字典），数据从 M1~M6 与 proto 派生 | `PRD.md` | `A-69` 十节齐 + P0 命令对齐 |
 
 ### 命令
 
@@ -54,7 +55,7 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 # 进来先看状态
 python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --status --stage 2
 
-# 本段判据（20 条 + 6 条跨阶段）
+# 本段判据（21 条 + 6 条跨阶段）
 python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage 2
 
 # 契约需求半边（10 条页面/渲染向判据跳过，其余 90 多条照跑；跳了哪几条会打印出来）
@@ -109,7 +110,7 @@ A1 ✓  A2 ← 现在  A3
 `--intent` 写**判断**不写动作：「确认让步与退货共用 verify 命令，四眼只差 actor 交集这一处」，而不是「读了 M4 参考」。将来复盘全靠这一列。
 `--tool` / `--args` 必填（填你真跑的那个工具和关键参数，它同时是循环检测的依据），`--verdict` 默认 `ok`；产物不满足 `doneWhen` 记 `fail`；做了本段不该做的事（比如替 03 写 `ui.kind`）记 `drift`。
 
-子任务要标完成，**四样一起给，缺一样就等于没给**：`--done --taskId B2 --out M5-exceptions.md`，且 `M5-exceptions.md` 必须真的存在、`doneWhen.contains` 里的串（如「异常清单」）必须真的出现。缺文件或缺串都 exit 6，但那是**防呆**，不是验收——验收仍是 `check_analysis.py` 那 20 条加 `check_contract`。只给 `--taskId` 也会 exit 6，那不是"工具不好用"，是这步还没做完。
+子任务要标完成，**四样一起给，缺一样就等于没给**：`--done --taskId B2 --out M5-exceptions.md`，且 `M5-exceptions.md` 必须真的存在、`doneWhen.contains` 里的串（如「异常清单」）必须真的出现。缺文件或缺串都 exit 6，但那是**防呆**，不是验收——验收仍是 `check_analysis.py` 那 21 条加 `check_contract`。只给 `--taskId` 也会 exit 6，那不是"工具不好用"，是这步还没做完。
 
 **④ 每积累 2 步做一次里程碑自检**
 
@@ -169,7 +170,7 @@ A1 ✓  A2 ← 现在  A3
 
 判据 `A-35`（本段新增）：从 `M3` 场景表的 P1 行逐条找下落，**进流程或进后置清单，找不到就红**。P1 清单不另存一份——`M3` 的优先级列就是唯一源，复制一份到 `export` 里必然漂。
 
-### 判据索引（20 条本段）
+### 判据索引（21 条本段）
 
 | 组 | 编号 | 管什么 |
 |---|---|---|
@@ -189,6 +190,7 @@ A1 ✓  A2 ← 现在  A3
 | `references/04-flow.md` | 写 M4 时；`from → to` 写法、状态集闭合、断点、批量粒度 |
 | `references/05-exceptions.md` | 写 M5 时；12 类逐类、影响量化、降级四件套、可追溯与补数口径 |
 | `references/06-review.md` | 写 M6 时；四角色各问什么、疑问句怎么算合格、风险怎么排序 |
+| `references/07-prd-doc.md` | 写 S8 的 `PRD.md` 时；十节骨架、每节从哪个 M 来、制造业三件套、交付前自检 7 条 |
 | `references/02-ear-spec.md` | 写 `requirements[]` 时；★ EARS 六字段逐字段、五句式映射、常见写错五类 |
 | `references/05-demo-reverse.md` | 输入是 Demo／旧系统时；从分支抽规则、从状态变化抽状态机 |
 | `$SUITE/shared/references/07-domain-map.md` | 写 M4 交接点表时；17 个断点里哪些会发生在本段 |

@@ -16,9 +16,9 @@
 
 退出码：0 = 放行，1 = 拦截（有 ERROR），2 = 用法错误。
 
---stage 的分工（24 + 20 + 6 = 50；原 mfg 46 条 + A-35 + A-36 + A-67 + A-68）：
+--stage 的分工（24 + 21 + 6 = 51；原 mfg 46 条 + A-35 + A-36 + A-67 + A-68 + A-69）：
   stage 1 = A-00 / A-01~06 / A-10~14 / A-20~26 / A-24b / A-25b~e        （24 条）
-  stage 2 = A-30~34 / A-35 / A-36 / A-40~44 / A-50~54 / A-67 / A-68   （20 条）
+  stage 2 = A-30~34 / A-35 / A-36 / A-40~44 / A-50~54 / A-67 / A-68 / A-69   （21 条）
   跨阶段  = A-60 / A-60b / A-61 / A-62 / A-63 / A-64                   （6 条，两段都跑）
   A-1x 是小节族（按文件查必需二级标题），不计入 46，但同样按 stage 过滤。
 
@@ -1375,6 +1375,7 @@ def check(d, stage=0):
         if os.path.isfile(os.path.join(d, "M6-review.md")):
             check_m6(os.path.join(d, "M6-review.md"), gate)
         check_p1_disposition(d)
+        check_prd_doc(d, gate)
 
     if stage in (0, 1):
         check_gate_vs_m3(d, gate)
@@ -1393,6 +1394,61 @@ def check(d, stage=0):
         if q.get("status") == "open" and confirmed_m3 and os.path.isfile(os.path.join(d, "M4-flows.md")):
             add(E, "A-24", "openQuestions 的「%s」还开着，M4 已经开写：确认前必须 resolved 或 assumed"
                 % q.get("id"))
+
+
+# ---------------------------------------------------------------- A-69 PRD 正文十节
+# 02 的对外交付物是 PRD.md（评审/开发/测试看这一份），M4/M5/M6 是底稿。
+# 十节骨架取自《AI-PRD 模板拆解》，另加制造业三件套——那份模板自己承认缺这三样。
+PRD_KIT = [("5.1", "权限矩阵"), ("5.2", "状态机"), ("5.3", "字段字典")]
+
+
+def check_prd_doc(d, gate):
+    """A-69：PRD.md 存在、十节齐、第五节七列、制造业三件套在、命令编号不造假。"""
+    p = os.path.join(d, "PRD.md")
+    if not os.path.isfile(p):
+        add(E, "A-69", "02 出口缺 PRD.md：它是本段唯一对外交付物——M4/M5/M6 是底稿，评审不看它们")
+        return
+    text = read(p)
+
+    # 十节：只认编号前缀，不认标题文字。标题可以按产品改，编号不许丢。
+    for sec in "一二三四五六七八九十":
+        if not re.search(r"^#{1,4}\s*%s、" % sec, text, re.M):
+            add(E, "A-69", "PRD.md 缺第「%s」节：十节是对外评审的最小骨架，少一节就有一处没人问" % sec)
+
+    # 第五节七列：缺列 = 测试转不成用例。
+    # 必须剔掉标题行再判——`## 五、功能需求与验收标准` 这个标题自己就含「验收标准」，
+    # 拿整段匹配等于判据被自己的标题喂饱（与 sections() 剔 `>` 引用块同一个坑）。
+    m = re.search(r"^#{1,4}\s*五、.*?(?=^#{1,4}\s*六、)", text, re.M | re.S)
+    seg = m.group(0) if m else ""
+    body = seg.split("\n", 1)[1] if "\n" in seg else ""
+    for col in ("触发条件", "输入", "输出", "异常", "验收标准"):
+        if col not in body:
+            add(E, "A-69", "PRD.md 第五节缺列「%s」：七列缺一列，测试就转不成用例" % col)
+
+    # 制造业三件套：WARN 不拦。确实不适用的产品，在 M6 写明理由即可。
+    for k, name in PRD_KIT:
+        if k not in text and name not in text:
+            add(W, "A-69", "PRD.md 未写「%s」：中后台评审必问这三样；确实没有就在 M6 写明理由" % name)
+
+    # 命令编号必须真存在：PRD 里的 cap-xxx 回查 proto，不许凭空编
+    proto = gate.get("protoFile") or ""
+    if not proto:
+        found = sorted(f for f in os.listdir(d) if f.endswith(".proto.json")) if os.path.isdir(d) else []
+        proto = found[0] if len(found) == 1 else ""
+    ppath = os.path.join(d, proto) if proto else ""
+    if proto and os.path.isfile(ppath):
+        try:
+            ids = {c.get("id") for c in (json.loads(read(ppath)).get("capabilities") or [])}
+        except Exception:
+            return
+        ghost = sorted(set(re.findall(r"cap-[a-z0-9][a-z0-9-]*", text)) - ids)
+        if ghost:
+            add(E, "A-69", "PRD.md 提到契约里没有的命令：%s。PRD 不许凭空编命令——先加进 "
+                "proto.capabilities 再写" % "、".join(ghost[:6]))
+
+    # 已知边界（不实现）：proto.capabilities 没有 priority 字段，做不了
+    # "P0 命令必须全部出现在 PRD" 的正向检查。要补得先给 capability 加 priority，
+    # 那是 schema 变更，不在本轮。
 
 
 # ---------------------------------------------------------------- A-67 语义半边纯净度
@@ -1954,7 +2010,7 @@ def main(argv):
     warns = [i for i in issues if i[0] == W]
     if "--quiet" not in argv:
         scope = {0: "全量 50 条", 1: "第 1 段 24 条 + 跨阶段 6 条",
-                 2: "第 2 段 20 条 + 跨阶段 6 条"}[stage]
+                 2: "第 2 段 21 条 + 跨阶段 6 条"}[stage]
         print("分析校验：%s（%s）" % (d, scope))
         print("-" * 72)
         for level, code, msg in issues:
