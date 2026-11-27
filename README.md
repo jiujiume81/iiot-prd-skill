@@ -1,98 +1,163 @@
-# iiot-prd-suite · 三段式工业需求工作台
+# IIOT PRD 工作台
 
-> 一句话：把「这块需求到底该不该做」到「能点、能审、能交给开发的原型」拆成三段，**一段一签，签完才准进下一段**。
-> 三段共享一份脚本与契约，不复制、不分叉。
+**把一句话需求，变成三个能拿去开会的东西：一份「该不该做」的判断、一份能评审的 PRD、一个能点的原型。**
 
-**不知道怎么用先看 [USAGE.md](USAGE.md)** —— 那份是给人看的（只说三句话、只签一次字），这份是给脚本看的。
+面向制造业中后台（QMS / LIMS / MES / SPC 这类），不面向纯互联网 C 端产品。
 
-| 段 | skill 名 | 回答什么 | 出口 |
+---
+
+## 它解决什么问题
+
+需求分析最容易出的不是「写得不好」，是**四件事混在一起做**：
+
+| 常见做法 | 出的问题 | 这套东西怎么改 |
+|---|---|---|
+| 收到需求就开始画原型 | 画完才发现方向错了，改不动 | 先回答"该不该做"，签了字才准往下 |
+| 场景靠脑子想 | 上线后冒出一堆"这情况你们没考虑" | 十一维矩阵逐格扫，出确认单让你签字 |
+| PRD 写得像 PPT | 开发看完还是不知道边界在哪 | 功能表七列，强制写到"可测试的验收标准" |
+| 分析和原型对不上 | 文档说一套，页面是另一套 | 一份契约同时喂给文档和原型，不一致就报错 |
+
+核心机制是**分段签字**：第 1 段（该不该做）不签，第 2 段（怎么做）不许开工；第 2 段的契约不签收，第 3 段（画原型）不许开始。
+
+---
+
+## 怎么用：说三句话
+
+```
+你：帮我分析一下这个需求：来料检验要在系统里做，现在靠纸单子……
+    （附会议纪要 / 现有单据照片 / 旧系统截图都行）
+
+它：扫完场景，给你一张确认单 —— 这批场景全不全、P0 是这几条对不对
+
+你：签字确认
+
+它：落流程、状态机、异常、评审，输出 PRD 与契约
+
+你：画原型
+
+它：出单文件原型（双击就开）+ 能导出的 PRD
+```
+
+**除签字外，中间不需要你操作任何命令。**
+
+---
+
+## 三个 skill 各管什么
+
+| 段 | skill | 回答什么 | 你拿到什么 |
 |---|---|---|---|
-| 01 业务分析 | `iiot-business-analysis` | 该不该做、谁在用、有多少种情况 | `M1` `M2` `M3` + `_state.json`（M3 硬闸门） |
-| 02 需求分析 | `iiot-req-analysis` | 系统怎么接：流程、状态机、异常、评审 | `M4` `M5` `M6` + `{产品}.proto.json` 需求半边 |
-| 03 原型设计 | `iiot-prototype` | 长什么样、点下去有没有反应、PRD 能否导出 | 容器 html + 页面标注 + PRD(md/html) |
+| 01 业务分析 | `iiot-business-analysis` | 该不该做、谁在用、有多少种情况 | 真问题陈述 + 角色表 + 场景矩阵（要你签字） |
+| 02 需求分析 | `iiot-req-analysis` | 系统怎么接：流程、状态、异常、验收 | **PRD 十节正文** + 契约（机器读的真相） |
+| 03 原型设计 | `iiot-prototype` | 长什么样、点得动吗、和文档对得上吗 | 单文件原型 + 页面标注 + 导出 PRD |
 
-**01 是默认入口。** 用户只说「分析一下这个需求」，就落到 01。
+01 是默认入口。只说「分析一下这个需求」就落到 01。
+
+**动手前先判需求类型**：AI 型（要模型给判断）写模型节点与评测口径；非 AI 型（规则/表单/流程能闭环）跳过这两节，不会被套 AI 模板。
+
+---
+
+## 能力边界
+
+### 它会做的
+
+- 从原始材料（纪要、单据、截图、旧系统）里提取真问题，**区分「你以为的问题」和「你想要的方案」**
+- 用十一维矩阵把场景扫一遍，含异常、边界、并发、权限这些最容易漏的
+- 把 P0 场景落成流程、状态机、异常与验收标准，写成能评审的 PRD
+- 出一份**单文件 HTML 原型**：双击就开、不装环境、按钮能点、状态会变
+- 检查文档、契约、原型三者是否一致（不一致报错，不放过）
+
+### 它不会做的
+
+| 不做 | 原因 |
+|---|---|
+| 替你决定「这个需求做不做」 | 它给判断依据和风险清单，签字的人是你 |
+| 编数据、编排期、编用户量 | 没有就写【待确认】，宁可留空也不填假数 |
+| 生成视觉设计稿 | 原型是**结构 + 交互**的验证，不是 UI 稿；配色沿用你给的规范 |
+| 替代真人评审 | 它组织四角色对抗评审，结论仍要业务方点头 |
+| 直接生成可上线代码 | 输出是 PRD + 原型 + 契约，开发按契约实现 |
+| 猜业务规则 | 拿不准就问，或标【待确认】列进待确认清单 |
+
+### 已知的软肋
+
+- 判据只能查**结构**（有没有这节、列齐不齐、编号对不对），查不了「这个业务判断对不对」
+- 场景扫得全不全，最终还得你看那张确认单
+- 非 AI 型需求若硬标成 AI 型，工具不拦（只会在评审时被问住）
+
+---
+
+## 你最终拿到什么
+
+```
+analysis/<产品名>/
+├─ M1 ~ M6            工作底稿（内部用，评审不看）
+├─ PRD.md             ★ 对外交付：十节正文，含权限矩阵 / 状态机 / 字段字典
+├─ <产品>.proto.json   ★ 机器读的契约：命令、状态机、字段主档、切片
+└─ dist/index.html    ★ 单文件原型，双击打开
+```
+
+`PRD.md` 里的功能表、状态机、权限矩阵、字段字典**全部来自契约**，不是两处各写一遍——所以文档和原型不会对不上。
+
+---
+
+## 它怎么防止「模型糊弄你」
+
+这是这套东西和「直接让 AI 写 PRD」的主要差别：
+
+| 机制 | 作用 |
+|---|---|
+| **场景闸门** | 场景表不签字，第 2 段不许开工 |
+| **契约签收** | 出口契约要显式签收；签收后再改，签收自动失效 |
+| **产物驱动完成** | 「做完」必须对应一个真实文件，不许嘴上说完成 |
+| **执行账本** | 每一步干了什么、为什么，落在 `_run/`，随时可查 |
+| **判据** | 51 条分析判据 + 152 条契约判据，红就是红，不看模型自我评价 |
+
+每条判据都会告诉你**该做什么**，不是只告诉你错了。
+
+---
 
 ## 装
 
+三个 skill 通过软链挂进 WorkBuddy：
+
 ```bash
 SUITE=/Users/yuxiufu/WorkBuddy/原型PRD/iiot-prd-suite
-ln -s $SUITE/01-business   ~/.workbuddy/skills/iiot-business-analysis
+ln -s $SUITE/01-business    ~/.workbuddy/skills/iiot-business-analysis
 ln -s $SUITE/02-requirement ~/.workbuddy/skills/iiot-req-analysis
 ln -s $SUITE/03-prototype   ~/.workbuddy/skills/iiot-prototype
 ```
 
-**只有三根软链。** 不建 router：技能触发靠 description 竞争，router 会和三段抢同一句话。每段 SKILL.md 开头自带「我在哪一段」判定表，谁来都能自己判断该不该干活。
+不需要装依赖，脚本只用 Python 标准库。
 
-## 跑
+---
 
-```bash
-SUITE=/Users/yuxiufu/WorkBuddy/原型PRD/iiot-prd-suite
+## 常见问题
 
-# 01
-python3 $SUITE/shared/bin/check_analysis.py --init analysis/<产品>/ --product "<产品名>" --stage 1
-python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage 1
+**只有一个模糊想法，能用吗？**
+能。第 1 段就干这个：从你的原话里找真问题，找不到会问你，不会替你编。
 
-# 02
-python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage 2
-python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --stage all      # 出口再跑一次
-python3 $SUITE/shared/bin/check_contract.py --half req analysis/<产品>/<产品>.proto.json
+**做到一半发现上游结论错了？**
+说清改哪条。改了上游，下游契约与原型会标「需重做」，重做再重签。
 
-# 03
-python3 $SUITE/shared/assets/container/src/build.py --proto $PWD/<产品>.proto.json --out $PWD/dist/index.html
-python3 $SUITE/shared/bin/check_contract.py <产品>.proto.json                 # 不带 --half
-python3 $SUITE/shared/bin/check_parity.py <产品>.proto.json --html dist/index.html
-python3 $SUITE/shared/bin/check_interact.py --proto <产品>.proto.json --html dist/index.html
-```
+**判据红了怎么办？**
+每条都写了该做什么。实在判断是误报，说一声——那是要修判据，不是要绕过它。
 
-`SKIP`/`--half` 跳过了什么，脚本会自己打印出来，不静默。
+**非 AI 需求会不会被套 AI 模板？**
+不会。第 1 段先判类型，非 AI 型跳掉模型节点与评测集两节。
 
-## 状态文件：`_state.json`
+**能不能只用其中一段？**
+能。01 可单独用（只出业务分析），02 也能接已有的场景表。
 
-产物目录里只有一个进度真相，模型不许凭记忆说「上次做到第几步」。
+---
 
-| 字段 | 谁写 | 说明 |
-|---|---|---|
-| `steps[].status` / `rows` | 人或模型 | 六步的进度与主表行数 |
-| `confirmations.M1/M3/M6` | 用户确认后写 | `by` 必须是真人、`at` 不许在未来、M3 还要 `contentHash` 与 `quote` |
-| `stage` / `current` / `stages` / `artifacts` | **脚本派生并回写** | 别手改；改了下次跑就被覆盖 |
-| `stages["1"].export` | 脚本派生 | 给 02 的 `p0` / `p1` / `roles` / `openQuestions`，02 不重扫场景 |
+## 目录里还有什么
 
-旧格式 `_gate.json`（`gateVersion: 1.0`）**自动升级**：跑任何命令时生成 `_state.json`（`stateVersion 2.0`），原文件保留不动，并打印一行 `[state] 检测到旧格式…`。只想升级不校验：`--upgrade`。
+- `USAGE.md` —— 给人看的操作手册，比这份更细
+- `shared/references/08-run-contract.md` —— 48 字执行约束，可单独贴给别的 agent
+- `_design/` —— 架构与执行框架的设计稿（维护者看）
+- `examples/qms-incoming/` —— 端到端样例：来料检验，场景表→PRD→原型全齐
 
-## 目录
+---
 
-```
-iiot-prd-suite/
-├─ 01-business/{SKILL.md, references/}
-├─ 02-requirement/{SKILL.md, references/}
-├─ 03-prototype/{SKILL.md, references/}
-├─ shared/
-│  ├─ bin/            11 个脚本 + README.md（哪段跑哪条的唯一索引）
-│  ├─ schemas/        _state / proto / catalog / slice
-│  ├─ assets/         container(720KB) · vendor/mermaid(5.2MB) · templates(M1~M6)
-│  ├─ references/     跨段共用：00-method-map / 07-domain-map / 09-pitfalls / talk-to-user
-│  └─ retired/        check_gate.py · migrate_fields.py（见其 README）
-├─ examples/          qms-incoming（端到端正向样例）+ 4 份契约 + 容器/PRD 产物
-├─ retire/            两份旧资产的 git 历史、旧样例、旧 SKILL/README 快照
-└─ _design/           ARCH.md（架构）· TECH.md（拆分勘察）
-```
+## 状态
 
-## 回滚到旧版
-
-```bash
-mv ~/.workbuddy/skills/.IIOT-PRD.bak-* ~/.workbuddy/skills/IIOT-PRD
-mv ~/.workbuddy/skills/.mfg-req-analysis.bak-* ~/.workbuddy/skills/mfg-req-analysis
-```
-
-两份旧资产物理目录一直在 `原型PRD/IIOT-PRD`、`原型PRD/mfg-req-analysis`，本套件只读复制过它们，一个字节都没改。
-
-## 本批未做（下一批）
-
-| 项 | 现状 | 为什么先不做 |
-|---|---|---|
-| `references` 的改写 | 18 份原样搬齐，但 ARCH 里要求的「加状态机交接小节」「异常类 → 非法验收」还没写 | 文档改写不影响任何判据；先把可执行的骨架跑通 |
-| `00-method.md` 拆三份 | 已拆出 `00-method-map.md` + 两份 overview；原文留在 `shared/references/00-method-v0.1.0.md` 作对照 | 三份概述已能独立阅读，原文留着防漏 |
-| `talk-to-user.md` 合并 | mfg 的 10 与 IIOT 的 07 都在 `shared/references/`，尚未合成一份 | 合并要重写话术，属于产品或幻神的判断，不是工程活 |
-| `proto.core/render.schema.json` | 未拆，只留全量 `proto.schema.json` | `check_contract` 自带的 100+ 条判据才是实际闸门；拆 schema 只服务 IDE 补全，无人校验等于摆设 |
-| P1 去向判据 `A-35` | 未实现 | 新增判据要幻神定口径（见 `_design/TECH.md` §7.2b） |
+判据 51 条（分析）+ 152 条（契约），样例端到端可跑，三个 skill 已在本机挂载可用。
