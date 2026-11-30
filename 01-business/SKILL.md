@@ -70,7 +70,7 @@ python3 $SUITE/shared/bin/check_analysis.py analysis/<产品>/ --hash
 两层不许合并，都不许手改（只经 `harness.py`）：`_state.json` 记**产物真相**，`_run/` 记**这一轮怎么干的**。完整规则见 `$SUITE/shared/references/08-run-contract.md`，这里只留不能省的五条：
 
 1. **开工先 `next`**：`harness.py next --dir analysis/<产品>/` 打目标原句 + 当前位置 + 下一步 + 三条约束。不许凭记忆说"上次做到 A2"。
-2. **每步贴进度块**：`next --brief` 的 3 行**原样贴进回复**，不概括。界面任务列表靠不住，文字才是落点。
+2. **每步贴进度块**：`next --brief` 的 3 行**原样贴进回复**，不概括。界面任务列表只是 `_run/` 的投影、靠不住，也**不许反写**——文字才是落点。
 3. **有产出才记一步**：算一步＝读材料得出结论 / 写改产物 / 跑校验并解释结果 / 开评审；不算＝纯检索、grep 定位、翻目录。`--intent` 写**判断**不写动作。
 4. **完成由产物决定**：`step --done --taskId A2 --out M2-roles.md`，文件必须真存在且 `doneWhen.contains` 的串真出现，否则 exit 6。里程碑自检**只读**，不给任务打勾。
 5. **三种异常三种动作**：exit 4 跳步 → 读注入块回正，不重开；exit 3 偏离 → 单次放行、连 3 次才拦，真要加步骤走 `amend --why`；exit 2 循环 → **立刻停，不许换说法重试**，写清卡点交用户。
