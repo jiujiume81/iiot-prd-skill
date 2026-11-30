@@ -158,7 +158,7 @@ https://github.com/jiujiume81/iiot-prd-skill
 ## 目录里还有什么
 
 - `USAGE.md` —— 给人看的操作手册，比这份更细
-- `shared/references/08-run-contract.md` —— 48 字执行约束，可单独贴给别的 agent
+- `RULES.md` —— **整套流程约束的唯一来源**（开工顺序 / 三段闸门 / 九条禁令），三个 skill 开工前都读它
 - `_design/` —— 架构与执行框架的设计稿（维护者看）
 - `examples/qms-incoming/` —— 端到端样例：来料检验，场景表→PRD→原型全齐
 
