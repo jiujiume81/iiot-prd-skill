@@ -4,13 +4,20 @@
 > 它是三段共用的唯一约束来源；SKILL 里的「执行留痕」是它的摘要，两处冲突时**以本文为准**。
 > `$SUITE` = 套件根（含 `01-business/`、`shared/` 的那一层）；`D` = 产出目录 `analysis/<产品>/`。
 
-**叫法对照**：用户可能说「iiot-prd-skill」「iiot prd」「PRD 那套 skill」——**都是指这个套件**，不是单个 skill 名。三个 skill 的 name 分别是 `iiot-business-analysis` / `iiot-req-analysis` / `iiot-prototype`；只说「分析需求」时从 01 起步。
+**叫法对照**：用户说「iiot-prd-skill」「iiot prd」「这套 skill」= 整个套件。**统一入口是 `00-entry`**（skill name `iiot-prd-entry`）：它判现场、出计划、再分派给 01/02/03。四个 skill 的 name 分别是 `iiot-prd-entry` / `iiot-business-analysis` / `iiot-req-analysis` / `iiot-prototype`。
 
 ---
 
-## 零、开工的顺序（四步，不能颠倒）
+## 零、开工的顺序（五步，不能颠倒）
+
+### 第 0 步 · 进 00 段（用户一句话进来时）
+
+先由 `00-entry` 接手：它 `ls` 项目目录、判该从哪段开始、出一份可确认的计划，然后分派。
+**用户已明说去某段且现场对得上时**（说「画原型」且契约已签收、说「继续做需求分析」且场景已签），可跳过规划直接分派。
 
 ### 第 1 步 · 先规划，不先动手
+
+> 这一步通常由 `00-entry` 完成。若你是被用户直接触发（没经过 00），**先补一份计划再动手**。
 
 收到需求后**不要立刻读文件、不要跑命令**，先把任务拆成有序子任务清单摆给用户：
 
