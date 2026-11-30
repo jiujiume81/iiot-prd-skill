@@ -4,6 +4,8 @@
 > 它是三段共用的唯一约束来源；SKILL 里的「执行留痕」是它的摘要，两处冲突时**以本文为准**。
 > `$SUITE` = 套件根（含 `01-business/`、`shared/` 的那一层）；`D` = 产出目录 `analysis/<产品>/`。
 
+**叫法对照**：用户可能说「iiot-prd-skill」「iiot prd」「PRD 那套 skill」——**都是指这个套件**，不是单个 skill 名。三个 skill 的 name 分别是 `iiot-business-analysis` / `iiot-req-analysis` / `iiot-prototype`；只说「分析需求」时从 01 起步。
+
 ---
 
 ## 零、开工的顺序（四步，不能颠倒）
