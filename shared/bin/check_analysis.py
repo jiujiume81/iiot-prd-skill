@@ -128,6 +128,7 @@ COLS = {
                 "和其他角色的关系"],
     "M2_REAL": ["角色名称", "是否真实存在", "与其他角色是否同一人", "由此产生的系统约束"],
     "M2_ABSENT": ["角色", "为什么不在系统里", "他会怎么影响系统", "系统必须为他留什么出口"],
+    "R_ITEM": ["R#", "用户原文（逐字）", "出处", "功能点", "必须度", "落点（场景编号）", "备注"],
     "M3_SCEN": ["#", "场景名称", "触发时机", "用户当前状态", "用户想完成什么",
                 "系统应该提供什么帮助", "优先级", "发生频次", "失败兜底", "受影响角色"],
     "M3_MATRIX": ["维度", "取值", "归属", "理由"],
@@ -531,6 +532,15 @@ def upgrade_gate(gate):
 
 def load_state(d, write_upgrade=True):
     """优先读 _state.json；没有就读 _gate.json 并升级（打印一行，不静默）。"""
+    # R 需求条目：01 段就要有，它是"用户明确要的功能"的台账，不是 M 系列产物
+    rsrc = os.path.join(TEMPLATES, "R-requirements.md")
+    rdst = os.path.join(d, "R-requirements.md")
+    if not os.path.isfile(rdst):
+        if os.path.isfile(rsrc):
+            shutil.copyfile(rsrc, rdst)
+        else:
+            with open(rdst, "w", encoding="utf-8") as f:
+                f.write("# R 需求条目\n\n（待填）\n")
     sp = os.path.join(d, STATE_FILE)
     gp = os.path.join(d, LEGACY_FILE)
     if os.path.isfile(sp):
@@ -676,6 +686,77 @@ def check_matrix_counts(gate, header, rows, confirmed_m3):
             add(E, "A-24", "matrix.%s 写的是 %s，实际按文件算是 %s（_gate.json 与产物不一致）"
                 % (k, claimed[k], actual))
     return total, mapped, excluded, pending
+
+
+R_FILE = "R-requirements.md"
+
+
+def check_r_list(d, gate):
+    """A-27：R 需求条目必须逐条有结局——落地到 S，或进未落地说明并有人签字。
+
+    为什么单独一条判据：标书/蓝图里用户已经写明的功能，如果在场景反推时被
+    "更合理的场景"替掉，就会静默缩水。场景可以比 R 多，R 一条都不许少。
+    """
+    p = os.path.join(d, R_FILE)
+    if not os.path.isfile(p):
+        add(E, "A-27", "缺 %s：用户明确要求的功能必须有台账，否则会在场景反推里静默消失" % R_FILE)
+        return
+    secs = sections(read(p))
+    sec = find_sec(secs, "条目表")
+    header, rows = parse_table(sec)
+    if not header:
+        add(E, "A-27", "R 条目表缺失或表头不合规（需要：R# | 用户原文 | 出处 | 功能点 | 必须度 | 落点 | 备注）")
+        return
+    i_id, i_txt = col(header, "R#"), col(header, "用户原文（逐字）")
+    i_must, i_dst = col(header, "必须度"), col(header, "落点（场景编号）")
+    if None in (i_id, i_txt, i_must, i_dst):
+        add(E, "A-27", "R 条目表列名不全：要 R# / 用户原文（逐字） / 必须度 / 落点（场景编号）")
+        return
+    items = [(cell(r, i_id), cell(r, i_txt), cell(r, i_must), cell(r, i_dst)) for r in rows]
+    items = [x for x in items if x[0]]
+    if len(items) < 3:
+        add(E, "A-27", "R 条目只有 %d 条：用户原文里每个「支持/能够/具备」都是一个条目，"
+                       "少于 3 条基本等于没逐条拆" % len(items))
+        return
+    # 未落地表
+    und = find_sec(secs, "未落地说明")
+    h2, rows2 = parse_table(und) if und else (None, [])
+    und_ids = set()
+    if h2:
+        j = col(h2, "R#")
+        if j is not None:
+            und_ids = {cell(r, j) for r in rows2 if cell(r, j)}
+    must_n = 0
+    for rid, txt, must, dst in items:
+        if "MUST" in (must or "").upper():
+            must_n += 1
+        if rid in und_ids:
+            continue
+        if not dst or not re.search(r"S\d", dst):
+            add(E, "A-27", "%s（%s）没有落点：要么写 S 编号，要么进「未落地说明」并由人签字"
+                % (rid, (txt or "")[:16]))
+    if must_n == 0:
+        add(E, "A-27", "R 条目里没有一条标 MUST：用户写在标书里的功能至少有一条是必须做的")
+    gate["_rItems"] = [{"id": x[0], "text": x[1], "must": x[2], "dst": x[3]} for x in items]
+
+
+def check_r_to_scene(d, gate):
+    """A-28：R 的落点必须真在 M3 场景表里，不许编编号。"""
+    p3 = os.path.join(d, "M3-scenarios.md")
+    if not os.path.isfile(p3) or not has_substance(p3):
+        return
+    header, rows = parse_table(find_sec(sections(read(p3)), "场景表"))
+    if not header:
+        return
+    i_id = col(header, "#")
+    if i_id is None:
+        return
+    real = {cell(r, i_id) for r in rows if cell(r, i_id)}
+    for it in (gate.get("_rItems") or []):
+        for sid in re.findall(r"S\d+", it.get("dst") or ""):
+            if sid not in real:
+                add(E, "A-28", "%s 的落点写了 %s，但 M3 场景表里没有这个编号——落点必须是真实场景"
+                    % (it["id"], sid))
 
 
 def check_gate_m3(d, gate):
@@ -1395,6 +1476,8 @@ def check(d, stage=0):
 
     if stage in (0, 1):
         check_prd_stage1(d, gate)
+        check_r_list(d, gate)
+        check_r_to_scene(d, gate)
 
     # M3 是第 2 段的输入：p0_ids 必须读到，否则 A-32 无从判
     p0_ids = []
@@ -2006,6 +2089,15 @@ def init(d, product, stage=0):
                 f.write("# M%d %s\n\n" % (st["no"], st["title"]))
                 for kw in st["secs"]:
                     f.write("## %s\n\n（待填）\n\n" % kw)
+    # R 需求条目：01 段就要有，它是"用户明确要的功能"的台账，不是 M 系列产物
+    rsrc = os.path.join(TEMPLATES, "R-requirements.md")
+    rdst = os.path.join(d, "R-requirements.md")
+    if not os.path.isfile(rdst):
+        if os.path.isfile(rsrc):
+            shutil.copyfile(rsrc, rdst)
+        else:
+            with open(rdst, "w", encoding="utf-8") as f:
+                f.write("# R 需求条目\n\n（待填）\n")
     sp = os.path.join(d, STATE_FILE)
     gp = os.path.join(d, LEGACY_FILE)
     if not os.path.isfile(sp) and os.path.isfile(gp):
