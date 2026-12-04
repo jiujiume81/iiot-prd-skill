@@ -16,7 +16,13 @@ description: 三段式 PRD 套件的统一入口（第 0 段）：所有需求�
 按 `$SUITE/RULES.md` 的零节走。它是整套的约束总纲，本文与它冲突时以 RULES 为准。
 
 `$SUITE` = 套件根（同时含 `00-entry/`、`01-business/`、`02-requirement/`、`03-prototype/`、`shared/` 的那一层）。
-定位一次：`SUITE=$(cd "$(dirname "<本 SKILL.md 的绝对路径>")/.." && pwd)`。
+定位一次（**软链安装必须按这三步推**，直接取上一级会落到 `skills/` 而不是套件根）：
+
+> ```bash
+> D=$(dirname "<本 SKILL.md 的绝对路径>")       # 例：~/.workbuddy/skills/iiot-prd-entry
+> R=$(readlink "$D" 2>/dev/null || echo "$D")    # 若是软链，取出真实目录
+> SUITE=$(cd "$R/.." && pwd)
+> ```
 
 **叫法对照**：用户说「iiot-prd-skill」「iiot prd」「这套 skill」= 整个套件，不是某一个。四个 skill 的 name 是 `iiot-prd-entry` / `iiot-business-analysis` / `iiot-req-analysis` / `iiot-prototype`。
 

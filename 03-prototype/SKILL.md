@@ -10,7 +10,13 @@ description: 高保真原型设计（三段式第 3 段）：读一份已成立�
 前两段把"做什么"说清楚了，这一段负责"**长什么样、点得动吗、和文档对得上吗**"。三件同源：单文件 HTML、PRD、标注记录。
 
 > **路径约定**：`$SUITE` = 套件根（同时含 `01-business/`、`02-requirement/`、`03-prototype/`、`shared/` 的那一层）。
-> 每个会话定位一次：`SUITE=$(cd "$(dirname "<本 SKILL.md 的绝对路径>")/.." && pwd)`。
+> 每个会话定位一次（**软链安装必须按这三步推**，直接取上一级会落到 `skills/` 而不是套件根）：
+
+> ```bash
+> D=$(dirname "<本 SKILL.md 的绝对路径>")       # 例：~/.workbuddy/skills/iiot-prd-entry
+> R=$(readlink "$D" 2>/dev/null || echo "$D")    # 若是软链，取出真实目录
+> SUITE=$(cd "$R/.." && pwd)
+> ```
 > 容器与脚本只有一份物理副本（在 `shared/`），**不要复制到自己目录**——改了一处，别处不会知道。
 
 ## 零、开工前必读

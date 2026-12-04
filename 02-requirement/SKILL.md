@@ -10,7 +10,13 @@ description: 需求分析与契约落地（三段式第 2 段）：在已确认�
 第 1 段回答"做不做"，这一段回答"**怎么做才算说清楚了**"。产物：三份 `.md` + `PRD.md` 后七节 + 契约的需求半边——能判红、能交给下一段、能被业务方签字。
 
 > **路径约定**：`$SUITE` = 套件根（同时含 `01-business/`、`02-requirement/`、`03-prototype/`、`shared/` 的那一层）。
-> 每个会话定位一次：`SUITE=$(cd "$(dirname "<本 SKILL.md 的绝对路径>")/.." && pwd)`。**不要用 `../`**——脚本靠 `abspath(__file__)` 找 `shared/`。
+> 每个会话定位一次（**软链安装必须按这三步推**，直接取上一级会落到 `skills/` 而不是套件根）：
+
+> ```bash
+> D=$(dirname "<本 SKILL.md 的绝对路径>")       # 例：~/.workbuddy/skills/iiot-prd-entry
+> R=$(readlink "$D" 2>/dev/null || echo "$D")    # 若是软链，取出真实目录
+> SUITE=$(cd "$R/.." && pwd)
+> ```**不要用 `../`**——脚本靠 `abspath(__file__)` 找 `shared/`。
 
 ## 零、开工前必读
 

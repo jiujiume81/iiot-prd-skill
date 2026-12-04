@@ -10,7 +10,13 @@ description: 制造业业务分析（三段式第 1 段，默认入口）：把�
 只回答三个问题：**该不该做、谁在里头、有多少种情况**。三个问题没答案，后面写什么都是给假设镶边。
 
 > **路径约定**：`$SUITE` = 套件根（同时含 `01-business/`、`02-requirement/`、`03-prototype/`、`shared/` 的那一层）。
-> 每个会话定位一次：`SUITE=$(cd "$(dirname "<本 SKILL.md 的绝对路径>")/.." && pwd)`。
+> 每个会话定位一次（**软链安装必须按这三步推**，直接取上一级会落到 `skills/` 而不是套件根）：
+
+> ```bash
+> D=$(dirname "<本 SKILL.md 的绝对路径>")       # 例：~/.workbuddy/skills/iiot-prd-entry
+> R=$(readlink "$D" 2>/dev/null || echo "$D")    # 若是软链，取出真实目录
+> SUITE=$(cd "$R/.." && pwd)
+> ```
 > **不要用 `../`**——脚本用 `abspath(__file__)` 找 `shared/`，软链调用时不解析软链。
 
 ## 零、开工前必读

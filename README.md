@@ -138,9 +138,16 @@ analysis/<产品名>/
 https://github.com/jiujiume81/iiot-prd-skill
 ```
 
-说一句「按仓库说明装上这三个 skill」，剩下的它自己会做——仓库里的 `README.md` 和 `USAGE.md` 就是写给 AI 看的安装与使用说明。
+说一句「按仓库说明装上这四个 skill」，剩下的它自己会做。
 
-> 想手工装：把 `00-entry`、`01-business`、`02-requirement`、`03-prototype` 四个目录链到你的 skills 目录。脚本只用 Python 标准库，没有依赖。
+或者自己跑一行（幂等，可重复执行，会自检链接与路径推导）：
+
+```bash
+bash install.sh                      # 装到 ~/.workbuddy/skills
+bash install.sh <你的 skills 目录>    # 装到别处
+```
+
+> 只建软链不复制文件，套件改了立刻生效。脚本只用 Python 标准库，没有依赖。
 
 ---
 
