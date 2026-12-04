@@ -199,6 +199,29 @@ def read(p):
         return f.read()
 
 
+def has_substance(path, min_chars=200, min_rows=3):
+    """文件是否有实质内容：字数够 + 有表格行。
+
+    用来区分「模板骨架」与「真写了东西」。只看 os.path.isfile 会把 init 生成的
+    空骨架当成已完成的上游产物，A-25 第⑤重与 A-60 都会因此误判。
+    """
+    try:
+        t = read(path)
+    except Exception:
+        return False
+    # init 复制的是带示例的完整模板，与模板逐字相同说明一个字没改
+    tpl = os.path.join(TEMPLATES, os.path.basename(path))
+    if os.path.isfile(tpl):
+        try:
+            if t.strip() == read(tpl).strip():
+                return False
+        except Exception:
+            pass
+    body = "\n".join(l for l in t.split("\n") if not l.strip().startswith("#"))
+    rows = sum(1 for l in body.split("\n") if l.strip().startswith("|"))
+    return len(body.strip()) >= min_chars and rows >= min_rows
+
+
 def sections(md):
     """抓二级标题，返回 {标题原文: 该节正文}。
 
@@ -661,8 +684,9 @@ def check_gate_m3(d, gate):
     if not c.get("confirmed"):
         add(E, "A-25", "M3（第 3 步闸门）未确认：场景没被用户确认，M4 及之后一律不许写。"
                        "拦截句式：请回我一句「场景没遗漏，可以继续」")
-        if os.path.isfile(os.path.join(d, "M4-flows.md")):
-            add(E, "A-25", "第⑤重（未跳步）：M3 未确认但 M4-flows.md 已存在——先写第 4 步再补签")
+        m4p = os.path.join(d, "M4-flows.md")
+        if os.path.isfile(m4p) and has_substance(m4p):
+            add(E, "A-25", "第⑤重（未跳步）：M3 未确认但 M4-flows.md 已经有内容——先写第 4 步再补签")
         return False
 
     # ① 有人
@@ -714,8 +738,8 @@ def check_gate_vs_m3(d, gate):
     下游只读 _gate.json，看到的就是「问交接班、答不能合并」。
     """
     p = os.path.join(d, "M3-scenarios.md")
-    if not os.path.isfile(p):
-        return
+    if not os.path.isfile(p) or not has_substance(p):
+        return      # 还是模板（一字未改）时不判：模板自带的示例行不该逼着进 openQuestions
     sec = find_sec(sections(read(p)), "待确认清单")
     header, rows = parse_table(sec)
     if not header:
@@ -1969,7 +1993,8 @@ def init(d, product, stage=0):
         print("找不到模板目录：%s" % TEMPLATES)
         return 2
     os.makedirs(os.path.join(d, "_draft"), exist_ok=True)
-    for st in steps_of(stage):
+    # 出到该段为止：从 02 接手时也要有 M1~M3 可读，否则 A-00 立刻报骨架不齐
+    for st in [x for x in STEPS if x["stage"] <= max(stage or 1, 1)]:
         src = os.path.join(TEMPLATES, st["file"])
         dst = os.path.join(d, st["file"])
         if os.path.isfile(dst):
@@ -2034,7 +2059,7 @@ def main(argv):
             print("--stage 需要一个值：1 / 2 / all")
             return 2
         v = argv[i + 1].lower()
-        stage = 0 if v == "all" else int(v) if v in ("1", "2") else -1
+        stage = 0 if v == "all" else int(v) if v in ("1", "2", "3") else -1
         if stage < 0:
             print("--stage 只认 1 / 2 / all")
             return 2
@@ -2049,7 +2074,13 @@ def main(argv):
                          if "--stage" in argv and argv.index("--stage") + 1 < len(argv) else set())
         rest = [a for a in argv[1:] if not a.startswith("--") and a not in skip]
         d = rest[0] if rest else "analysis/new"
-        return init(d, prod, stage)
+        # --init 不带 --stage 时按第 1 段处理：新项目从 01 开始，
+        # 一次把 M4~M6 也铺出来会立刻触发 A-25 第⑤重（空骨架被当成"先写第 4 步"）。
+        st = 1
+        if "--stage" in argv:
+            v = argv[argv.index("--stage") + 1].lower()
+            st = 2 if v == "all" else int(v)   # all = 出到最末段
+        return init(d, prod, st)
 
     if "--spec" in argv:
         return print_spec()
