@@ -1443,10 +1443,16 @@ def check_prd_stage1(d, gate):
     for sec in PRD_SECS:
         if not re.search(r"^#{1,4}\s*%s、" % sec, text, re.M):
             add(E, "A-69", "PRD.md 缺第「%s」节标题：十节要一次建齐，否则 02 以为只有前面几节" % sec)
-    for sec in "一二三":
+    for sec in "一三":
         body = _prd_section(text, sec) or ""
         if PRD_PLACEHOLDER in body or len(body.strip()) < 30:
             add(E, "A-69", "PRD.md 第「%s」节没写实：这是 01 该交的三节之一（内容 <30 字或仍是占位）" % sec)
+    # 第二节只有「目标」两行归 01，范围两行归 02 —— 不能按整节字数判，
+    # 否则 01 会被逼着替 02 写范围（那正是 A-70 要防的越界）。
+    body2 = _prd_section(text, "二") or ""
+    for need in ("业务目标", "用户目标"):
+        if need not in body2:
+            add(E, "A-69", "PRD.md 第二节缺「%s」：01 交的是目标两行，范围留给 02" % need)
     # 时点开关：02 已签收的项目回跑 --stage 1，四~十 写实是合法的（那是 02 补的）。
     # 和 A-67 同一条规矩——同一个文件在不同时点有两种合法形态，判据必须知道"现在轮到谁"。
     sealed2 = ((gate.get("stages") or {}).get("2") or {}).get("sealed")
